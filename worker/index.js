@@ -24,11 +24,32 @@ async function app(env) {
       art: await import('../lib/art.js'),
       jobPage: await import('../lib/job-page.js'),
       instinct: await import('../lib/instinct.js'),
+      uploadPage: await import('../lib/upload-page.js'),
     }))();
   }
   globalThis.__ENV = env || {};
   return appPromise;
 }
+
+
+const enc = new TextEncoder();
+async function hmacHex(secret, msg) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, enc.encode(msg));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function cookieOf(request, name) {
+  const c = request.headers.get('cookie') || '';
+  const m = c.match(new RegExp('(?:^|; )' + name + '=([^;]+)'));
+  return m ? decodeURIComponent(m[1]) : '';
+}
+function b64Of(buf) {
+  const u8 = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const MB4 = 4 * 1024 * 1024;
 
 const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...extra } });
 const json = (obj, status = 200, cookies = []) => {
@@ -54,6 +75,58 @@ export default {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const [rooms, manager, memory] = [await A.rooms.loadRooms(request), await A.rooms.loadManager(request), await A.memory.loadMemory()];
         return html(A.page.appPage({ rooms, manager, memory }));
+      }
+
+      // ---- صفحة رفع الشغل لمحمد: بوابة خاصة، مهامه هو بس، ومن غير أي حاجة تانية.
+      if (p === '/m' || p === '/m/login' || p === '/m/submit' || p === '/m/logout') {
+        const MPW = String(env.MOHAMED_PASSWORD || '');
+        const token = MPW ? await hmacHex(MPW, 'mohamed-upload-v1') : '';
+        const authed = () => !!MPW && cookieOf(request, 'mk_m') === token;
+        const setCookie = 'mk_m=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
+
+        if (p === '/m/logout') {
+          return back(url, '/m', ['mk_m=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0']);
+        }
+
+        if (p === '/m/login') {
+          if (request.method !== 'POST') return back(url, '/m');
+          const f = await request.formData().catch(() => new URLSearchParams());
+          const pw = String(f.get('password') || '');
+          if (MPW && pw === MPW) return back(url, '/m', [setCookie]);
+          return html(A.uploadPage.loginPage('كلمة المرور غلط.'), 401);
+        }
+
+        if (p === '/m/submit') {
+          if (request.method !== 'POST') return back(url, '/m');
+          if (!authed()) return back(url, '/m');
+          const f = await request.formData().catch(() => null);
+          if (!f) return back(url, '/m?e=' + encodeURIComponent('مش قادر أقرأ اللي اتبعت.'));
+          const job = String(f.get('job') || '');
+          const text = String(f.get('text') || '').slice(0, 20000);
+          const fileObj = f.get('file');
+          const imgObj = f.get('image');
+          const has = (o) => o && typeof o === 'object' && Number(o.size) > 0;
+          if (has(fileObj) && Number(fileObj.size) > MB4) return back(url, '/m?e=' + encodeURIComponent('الملف أكبر من ٤ ميجا.'));
+          if (has(imgObj) && Number(imgObj.size) > MB4) return back(url, '/m?e=' + encodeURIComponent('الصورة أكبر من ٤ ميجا.'));
+          if (!text.trim() && !has(fileObj) && !has(imgObj)) return back(url, '/m?e=' + encodeURIComponent('اكتب نتيجة أو ارفع ملف.'));
+          const payload = { text };
+          if (has(fileObj)) payload.file = { name: String(fileObj.name || 'ملف'), mime: String(fileObj.type || 'application/octet-stream'), b64: b64Of(await fileObj.arrayBuffer()) };
+          if (has(imgObj)) payload.image = { mime: String(imgObj.type || 'image/png'), b64: b64Of(await imgObj.arrayBuffer()) };
+          try {
+            await A.instinct.finish(job, payload);
+            return back(url, '/m?done=1');
+          } catch (e) {
+            return back(url, '/m?e=' + encodeURIComponent(e.message || 'تعذر الرفع.'));
+          }
+        }
+
+        if (!authed()) return html(A.uploadPage.loginPage());
+        const waiting = (await A.instinct.waiting()).filter(t => t.member === 'mohamed');
+        return html(A.uploadPage.uploadPage({
+          tasks: waiting,
+          done: url.searchParams.get('done') ? '1' : '',
+          error: url.searchParams.get('e') || '',
+        }));
       }
 
       if (p === '/api/login') {
@@ -216,7 +289,7 @@ export default {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         const body = await request.json().catch(() => ({}));
         try {
-          const job = await A.instinct.assign(env, body.task);
+          const job = await A.instinct.assign(env, body.task, body.member);
           return json({ job, started: true });
         } catch (e) {
           return json({ error: e.message || 'تعذر تسجيل المهمة.' }, 400);
@@ -235,7 +308,7 @@ export default {
         const body = await request.json().catch(() => ({}));
         try {
           const out = await A.instinct.finish(body.job, { text: body.text, file: body.file, image: body.image });
-          return json({ ok: true, job: out.job });
+          return json({ ok: true, job: out.job, member: out.member });
         } catch (e) {
           return json({ error: e.message || 'تعذر تسجيل النتيجة.' }, 400);
         }
