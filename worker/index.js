@@ -23,6 +23,7 @@ async function app(env) {
       identity: await import('../lib/identity.js'),
       art: await import('../lib/art.js'),
       jobPage: await import('../lib/job-page.js'),
+      instinct: await import('../lib/instinct.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -197,7 +198,8 @@ export default {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const id = url.searchParams.get('id') || 'research';
         const last = await A.store.dbGet('job:last');
-        const job = last ? String(last.job || '') : '';
+        const mine = await A.store.dbGet('lastjob:' + id);
+        const job = (mine && mine.job) ? String(mine.job) : (last ? String(last.job || '') : '');
         const rows = job ? await A.store.dbList('step:' + job + ':') : [];
         const steps = rows.map(r => ({ key: r.id.slice(('step:' + job + ':').length), team: (r.data && r.data.team) || r.id.slice(('step:' + job + ':').length).split(':')[1], data: r.data }));
         const rooms = await A.rooms.loadRooms(request);
@@ -206,6 +208,51 @@ export default {
           ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job })
           : A.peoplePage.teamPage({ id, steps, rooms, lastJob: job, meeting });
         return html(page);
+      }
+
+      // إنستنكت: العضو الخامس. الشغل بتاعه مش بيتشغل على الموديلات المجانية.
+      if (p === '/api/instinct') {
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const body = await request.json().catch(() => ({}));
+        try {
+          const job = await A.instinct.assign(env, body.task);
+          return json({ job, started: true });
+        } catch (e) {
+          return json({ error: e.message || 'تعذر تسجيل المهمة.' }, 400);
+        }
+      }
+
+      // الشغّال الخارجي بيسحب المهام اللي مستنية بمفتاحه الخاص (مش كلمة سر الموقع).
+      if (p === '/api/instinct/queue') {
+        if (!A.instinct.keyOk(request, env)) return json({ error: 'unauthorized' }, 401);
+        return json({ tasks: await A.instinct.waiting() });
+      }
+
+      if (p === '/api/instinct/result') {
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        if (!A.instinct.keyOk(request, env)) return json({ error: 'unauthorized' }, 401);
+        const body = await request.json().catch(() => ({}));
+        try {
+          const out = await A.instinct.finish(body.job, { text: body.text, file: body.file, image: body.image });
+          return json({ ok: true, job: out.job });
+        } catch (e) {
+          return json({ error: e.message || 'تعذر تسجيل النتيجة.' }, 400);
+        }
+      }
+
+      if (p === '/api/dfile') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const id = url.searchParams.get('job') || '';
+        const f = await A.instinct.fileFor(id);
+        if (!f || !f.b64) return new Response('مفيش ملف للمهمة دي.', { status: 404 });
+        const bin = Uint8Array.from(atob(f.b64), c => c.charCodeAt(0));
+        return new Response(bin, {
+          headers: {
+            'content-type': f.mime || 'application/octet-stream',
+            'content-disposition': 'attachment; filename="' + String(f.name || 'file').replace(/[^\w.\-\u0600-\u06FF]/g, '_') + '"',
+          },
+        });
       }
 
       if (p === '/api/jobs') {
@@ -219,7 +266,8 @@ export default {
         const run = id ? await A.store.dbGet('run:' + id) : null;
         if (!run) return new Response('مفيش مهمة بالرقم ده.', { status: 404 });
         const img = await A.art.loadImage(id);
-        return html(A.jobPage.jobPage({ job: id, run, img: img ? { at: img.at } : null }));
+        const file = await A.instinct.fileFor(id);
+        return html(A.jobPage.jobPage({ job: id, run, img: img ? { at: img.at } : null, file: file ? { name: file.name } : null }));
       }
 
       if (p === '/api/img') {
