@@ -1,8 +1,17 @@
 {
   "rewrites": [
-    { "source": "/", "destination": "/api/app" }
+    {
+      "source": "/",
+      "destination": "/api/app"
+    },
+    {
+      "source": "/report",
+      "destination": "/api/report"
+    }
   ],
   "functions": {
-    "api/run.js": { "maxDuration": 120 }
+    "api/run.js": {
+      "maxDuration": 120
+    }
   }
 }

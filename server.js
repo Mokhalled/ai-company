@@ -4,10 +4,12 @@ import http from 'node:http';
 import { isAuthed, checkPassword, authCookie, runsToday, bumpRunsCookie, CAP } from './lib/auth.js';
 import { appPage, loginPage } from './lib/page.js';
 import { runTask, DEMO, team } from './lib/company.js';
+import { readLog, appendLog, entriesForRun } from './lib/log.js';
+import { reportPage } from './lib/report-page.js';
 
 const send = (res, code, body, type = 'application/json', cookie) => {
   const headers = { 'content-type': type + '; charset=utf-8' };
-  if (cookie) headers['set-cookie'] = cookie;
+  if (cookie) headers['set-cookie'] = Array.isArray(cookie) ? cookie : [cookie];
   res.writeHead(code, headers);
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
 };
@@ -34,6 +36,9 @@ http.createServer(async (req, res) => {
     return res.end();
   }
 
+  if (req.method === 'GET' && u.pathname === '/api/report-data') return send(res, 200, readLog(req));
+  if (req.method === 'GET' && u.pathname === '/report') return send(res, 200, reportPage(), 'text/html');
+
   if (req.method === 'GET' && u.pathname === '/api/status') return send(res, 200, { demo: DEMO, runsToday: runsToday(req), dailyCap: CAP, providers: team() });
 
   if (req.method === 'POST' && u.pathname === '/api/run') {
@@ -45,7 +50,7 @@ http.createServer(async (req, res) => {
     if (runsToday(req) >= CAP) return send(res, 429, { error: `Daily limit reached (${CAP} runs a day). Try again tomorrow.` });
     try {
       const out = await runTask(task.slice(0, 2000));
-      return send(res, 200, out, 'application/json', bumpRunsCookie(req));
+      return send(res, 200, out, 'application/json', [bumpRunsCookie(req), appendLog(req, entriesForRun(out, task))]);
     } catch (e) {
       return send(res, 500, { error: e.message }, 'application/json', bumpRunsCookie(req));
     }

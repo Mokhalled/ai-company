@@ -1,12 +1,13 @@
 // POST /api/run  {task}  -> runs the whole company in one request and returns the result
 import { isAuthed, runsToday, bumpRunsCookie, CAP } from '../lib/auth.js';
 import { runTask, DEMO } from '../lib/company.js';
+import { appendLog, entriesForRun } from '../lib/log.js';
 
 export const config = { maxDuration: 120 };
 
 const json = (res, code, obj, cookie) => {
   const headers = { 'content-type': 'application/json; charset=utf-8' };
-  if (cookie) headers['set-cookie'] = cookie;
+  if (cookie) headers['set-cookie'] = Array.isArray(cookie) ? cookie : [cookie];
   res.writeHead(code, headers);
   res.end(JSON.stringify(obj));
 };
@@ -24,7 +25,7 @@ export default async function handler(req, res) {
 
   try {
     const out = await runTask(task.slice(0, 2000));
-    return json(res, 200, out, bumpRunsCookie(req));
+    return json(res, 200, out, [bumpRunsCookie(req), appendLog(req, entriesForRun(out, task))]);
   } catch (e) {
     return json(res, 500, { error: e.message }, bumpRunsCookie(req));
   }
