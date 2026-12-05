@@ -38,6 +38,7 @@ async function app(env) {
       cg: await import('../lib/outside-chatgpt.js'),
       opinions: await import('../lib/opinions.js'),
       opinionsPage: await import('../lib/opinions-page.js'),
+      work: await import('../lib/work.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -294,6 +295,44 @@ export default {
         if (!proj) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
         const st = await A.project.statusOf(proj);
         return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT }));
+      }
+
+      // تشغيل خطة تطوير الموقع: تقسيم حقيقي، وبند بند بمكالمة موديل وملف
+      if (p === '/api/dev') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const body = await request.json().catch(() => ({}));
+        const task = String(body.task || 'خطة تطوير الموقع').slice(0, 300);
+        const proj = await A.project.create({ task, owner: 'instinct', claims: [] });
+        await A.meet.appendTurn({ w: 'محمد', num: '01', me: true, t: 'المهمة: ' + task });
+        const pieces = await A.work.plan(task);
+        for (const it of pieces) {
+          const nm = A.identity.person(it.by).name;
+          await A.project.post(proj.id, { who: 'إنستنكت', num: '00', text: `التقسيم: ${it.title} → ${nm}`, kind: 'split' });
+          await A.meet.appendTurn({ w: 'إنستنكت', num: '00', t: `التقسيم: ${it.title} → ${nm}` });
+        }
+        const job = A.job.newJobId();
+        const at = Date.now();
+        await A.store.dbPut('run:' + job, { job, task, status: 'running', stage: 'piece:1', projectId: proj.id, pieces, at });
+        await A.store.dbPut('jidx:' + job, { job, task: task.slice(0, 120), status: 'running', stage: 'piece:1', at, upd: at });
+        await A.store.dbPut('jobproj:' + job, { job, projectId: proj.id, at });
+        await env.RUNQ.send({ jobId: job, step: 'piece:1' });
+        return json({ job, project: '/p?id=' + proj.id, pieces: pieces.map(x => ({ n: x.n, title: x.title, by: A.identity.person(x.by).name })) });
+      }
+
+      // تحميل ملف البند
+      if (p === '/api/piece') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const art = await A.store.dbGet('art:' + (url.searchParams.get('id') || ''));
+        if (!art) return new Response('مفيش ملف بالرقم ده.', { status: 404 });
+        const name = 'piece-' + art.id + '.md';
+        return new Response('# ' + art.title + '\n\n' + art.text + '\n', {
+          headers: {
+            'content-type': 'text/markdown; charset=utf-8',
+            'content-disposition': 'attachment; filename="' + name + '"',
+            'cache-control': 'no-store',
+          },
+        });
       }
 
       if (p === '/admin/opinions') {
