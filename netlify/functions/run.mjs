@@ -1,5 +1,5 @@
 // POST /api/run -> يبدأ المهمة في الخلفية ويرجع فورًا، والصفحة تتابع المراحل
-import { isAuthed, runsToday, bumpRunsCookie, CAP } from '../../lib/auth.js';
+import { isAuthed, runsToday, runsUsed, recordRun, bumpRunsCookie, CAP } from '../../lib/auth.js';
 import { signJob, newJobId } from '../../lib/job.js';
 
 export const config = { path: '/api/run' };
@@ -16,9 +16,10 @@ export default async (request) => {
   let task = '';
   try { task = String((await request.json()).task || '').trim(); } catch {}
   if (!task) return json(400, { error: 'task required' });
-  if (runsToday(request) >= CAP) return json(429, { error: `Daily limit reached (${CAP} runs a day). Try again tomorrow.` });
+  if ((await runsUsed(request)) >= CAP) return json(429, { error: `Daily limit reached (${CAP} runs a day). Try again tomorrow.` });
 
   const jobId = newJobId();
+  await recordRun(request, jobId);
   const token = signJob({ t: task.slice(0, 2000), j: jobId, e: Date.now() + 15 * 60 * 1000 });
   try {
     const bg = new URL('/.netlify/functions/runjob-background', request.url);
