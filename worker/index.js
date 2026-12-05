@@ -78,14 +78,19 @@ export default {
         return html(A.page.appPage({ rooms, manager, memory }));
       }
 
-      // ---- صفحة رفع الشغل لمحمد: بوابة خاصة، مهامه هو بس، ومن غير أي حاجة تانية.
-      if (p === '/m' || p === '/m/login' || p === '/m/submit' || p === '/m/logout' || p === '/m/setup') {
-        const MPW = String(env.MOHAMED_PASSWORD || '');
-        const mAuth = await A.mohAuth.authRow();
-        const token = mAuth ? await A.mohAuth.cookieFor(mAuth) : (MPW ? await hmacHex(MPW, 'mohamed-upload-v1') : '');
-        const authed = () => !!token && cookieOf(request, 'mk_m') === token;
+      // ---- صفحات الرفع الشخصية: لكل عضو بوابته ومهامه هو بس، ومن غير أي حاجة تانية.
+      if (['/m', '/z'].some(b => p === b || p.startsWith(b + '/'))) {
+        const base = p.slice(0, 2);
+        const who = base === '/m' ? 'mohamed' : 'zylaro';
+        const nm = who === 'mohamed' ? 'محمد' : 'Zylaro';
+        const ck = base === '/m' ? 'mk_m' : 'mk_z';
+        const seed = base === '/m' ? String(env.MOHAMED_PASSWORD || '') : String(env.ZYLARO_PASSWORD || '');
+        const row = await A.mohAuth.authRow(who);
+        const token = row ? await A.mohAuth.cookieFor(row, who) : (seed ? await hmacHex(seed, who + '-upload-v1') : '');
+        const authed = () => !!token && cookieOf(request, ck) === token;
+        const cookie = ck + '=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
 
-        // اختيار كلمة السر بنفسه: رابط مرة واحدة، وبعدها الباسورد اللي اختاره هو اللي بيفتح.
+        // اختيار كلمة السر بنفسه: رابط مرة واحدة (محمد فقط دلوقتي).
         if (p === '/m/setup') {
           if (request.method !== 'POST') {
             const t = url.searchParams.get('t') || '';
@@ -101,55 +106,54 @@ export default {
           if (!st.ok) return html(A.uploadPage.setupPage({ token: t, msg: st.why }), 410);
           if (p1.length < 8) return html(A.uploadPage.setupPage({ token: t, msg: 'كلمة السر لازم ٨ حروف على الأقل.' }), 400);
           if (p1 !== p2) return html(A.uploadPage.setupPage({ token: t, msg: 'الكلمتين مش زي بعض.' }), 400);
-          const row = await A.mohAuth.setPassword(p1);
+          const made = await A.mohAuth.setPassword(p1, who);
           await A.mohAuth.burnSetup(st.row);
-          return back(url, '/m', ['mk_m=' + encodeURIComponent(await A.mohAuth.cookieFor(row)) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000']);
-        }
-        const setCookie = 'mk_m=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
-
-        if (p === '/m/logout') {
-          return back(url, '/m', ['mk_m=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0']);
+          return back(url, '/m', ['mk_m=' + encodeURIComponent(await A.mohAuth.cookieFor(made, who)) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000']);
         }
 
-        if (p === '/m/login') {
-          if (request.method !== 'POST') return back(url, '/m');
+        if (p === base + '/logout') return back(url, base, [ck + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0']);
+
+        if (p === base + '/login') {
+          if (request.method !== 'POST') return back(url, base);
           const f = await request.formData().catch(() => new URLSearchParams());
           const pw = String(f.get('password') || '');
-          const good = mAuth ? await A.mohAuth.checkPassword(pw, mAuth) : (!!MPW && pw === MPW);
-          if (good) return back(url, '/m', [setCookie]);
-          return html(A.uploadPage.loginPage('كلمة المرور غلط.'), 401);
+          const good = row ? await A.mohAuth.checkPassword(pw, row) : (!!seed && pw === seed);
+          if (good) return back(url, base, [cookie]);
+          return html(A.uploadPage.loginPage('كلمة المرور غلط.', nm, base), 401);
         }
 
-        if (p === '/m/submit') {
-          if (request.method !== 'POST') return back(url, '/m');
-          if (!authed()) return back(url, '/m');
+        if (p === base + '/submit') {
+          if (request.method !== 'POST') return back(url, base);
+          if (!authed()) return back(url, base);
           const f = await request.formData().catch(() => null);
-          if (!f) return back(url, '/m?e=' + encodeURIComponent('مش قادر أقرأ اللي اتبعت.'));
+          if (!f) return back(url, base + '?e=' + encodeURIComponent('مش قادر أقرأ اللي اتبعت.'));
           const job = String(f.get('job') || '');
           const text = String(f.get('text') || '').slice(0, 20000);
           const fileObj = f.get('file');
           const imgObj = f.get('image');
           const has = (o) => o && typeof o === 'object' && Number(o.size) > 0;
-          if (has(fileObj) && Number(fileObj.size) > MB4) return back(url, '/m?e=' + encodeURIComponent('الملف أكبر من ٤ ميجا.'));
-          if (has(imgObj) && Number(imgObj.size) > MB4) return back(url, '/m?e=' + encodeURIComponent('الصورة أكبر من ٤ ميجا.'));
-          if (!text.trim() && !has(fileObj) && !has(imgObj)) return back(url, '/m?e=' + encodeURIComponent('اكتب نتيجة أو ارفع ملف.'));
+          if (has(fileObj) && Number(fileObj.size) > MB4) return back(url, base + '?e=' + encodeURIComponent('الملف أكبر من ٤ ميجا.'));
+          if (has(imgObj) && Number(imgObj.size) > MB4) return back(url, base + '?e=' + encodeURIComponent('الصورة أكبر من ٤ ميجا.'));
+          if (!text.trim() && !has(fileObj) && !has(imgObj)) return back(url, base + '?e=' + encodeURIComponent('اكتب نتيجة أو ارفع ملف.'));
           const payload = { text };
           if (has(fileObj)) payload.file = { name: String(fileObj.name || 'ملف'), mime: String(fileObj.type || 'application/octet-stream'), b64: b64Of(await fileObj.arrayBuffer()) };
           if (has(imgObj)) payload.image = { mime: String(imgObj.type || 'image/png'), b64: b64Of(await imgObj.arrayBuffer()) };
           try {
             await A.instinct.finish(job, payload);
-            return back(url, '/m?done=1');
+            return back(url, base + '?done=1');
           } catch (e) {
-            return back(url, '/m?e=' + encodeURIComponent(e.message || 'تعذر الرفع.'));
+            return back(url, base + '?e=' + encodeURIComponent(e.message || 'تعذر الرفع.'));
           }
         }
 
-        if (!authed()) return html(A.uploadPage.loginPage());
-        const waiting = (await A.instinct.waiting()).filter(t => t.member === 'mohamed');
+        if (!authed()) return html(A.uploadPage.loginPage('', nm, base));
+        const waiting = (await A.instinct.waiting()).filter(t => t.member === who);
         return html(A.uploadPage.uploadPage({
           tasks: waiting,
           done: url.searchParams.get('done') ? '1' : '',
           error: url.searchParams.get('e') || '',
+          who: nm,
+          base,
         }));
       }
 
@@ -365,6 +369,15 @@ export default {
         const img = await A.art.loadImage(id);
         const file = await A.instinct.fileFor(id);
         return html(A.jobPage.jobPage({ job: id, run, img: img ? { at: img.at } : null, file: file ? { name: file.name } : null }));
+      }
+
+      if (p === '/api/photo') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const who = url.searchParams.get('id') || '';
+        const ph = await A.store.dbGet('photo:' + who);
+        if (!ph || !ph.b64) return new Response('', { status: 404 });
+        const bin = Uint8Array.from(atob(ph.b64), c => c.charCodeAt(0));
+        return new Response(bin, { headers: { 'content-type': ph.mime || 'image/jpeg', 'cache-control': 'private, max-age=86400' } });
       }
 
       if (p === '/api/img') {
