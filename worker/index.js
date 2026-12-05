@@ -36,6 +36,8 @@ async function app(env) {
       supervisor: await import('../lib/supervisor.js'),
       project: await import('../lib/project.js'),
       cg: await import('../lib/outside-chatgpt.js'),
+      opinions: await import('../lib/opinions.js'),
+      opinionsPage: await import('../lib/opinions-page.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -292,6 +294,28 @@ export default {
         if (!proj) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
         const st = await A.project.statusOf(proj);
         return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT }));
+      }
+
+      if (p === '/admin/opinions') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        return html(A.opinionsPage.opinionsPage({ rows: await A.opinions.list() }));
+      }
+
+      if (p === '/api/opinions') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const f = await request.formData().catch(() => new URLSearchParams());
+        const what = String(f.get('do') || 'answer');
+        try {
+          if (what === 'request') {
+            const pid = String(f.get('projectId') || '');
+            const proj = pid ? await A.project.get(pid) : null;
+            const row = await A.opinions.request({ projectId: pid, projectName: proj ? proj.name : '', question: String(f.get('question') || '') });
+            return back(url, pid ? '/p?id=' + encodeURIComponent(pid) : '/admin/opinions');
+          }
+          await A.opinions.answer(String(f.get('id') || ''), String(f.get('text') || ''));
+          return back(url, '/admin/opinions');
+        } catch (e) { return json({ error: e.message }, 400); }
       }
 
       if (p === '/projects') {
