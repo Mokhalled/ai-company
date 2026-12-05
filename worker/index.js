@@ -39,6 +39,7 @@ async function app(env) {
       opinions: await import('../lib/opinions.js'),
       opinionsPage: await import('../lib/opinions-page.js'),
       work: await import('../lib/work.js'),
+      build: await import('../lib/build.js'),
       chatgptPage: await import('../lib/chatgpt-task-page.js'),
     }))();
   }
@@ -87,11 +88,23 @@ export default {
     const { auth } = A;
 
     try {
+      // المواقع اللي الفريق بناه ونشره بنفسه: /s/<المشروع>/<الملف>
+      if (p === '/s' || p.startsWith('/s/')) {
+        const rest = p.slice(2).replace(/^\/+/, '').split('/');
+        const pid = rest.shift() || '';
+        const name = rest.join('/') || 'index.html';
+        if (!pid) return new Response('مفيش موقع بالعنوان ده.', { status: 404 });
+        const f = await A.build.serve(pid, name);
+        if (!f) return new Response('الصفحة دي مش منشورة.', { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+        return new Response(f.body, { headers: { 'content-type': f.type || 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+      }
+
       if (p === '/' || p === '/projects') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const projects = await A.project.list();
         const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId);
-        return html(A.page.projectsHome({ projects, arts }));
+        const sites = (await A.store.dbList('site:')).map(r => A.build.summary(r.data));
+        return html(A.page.projectsHome({ projects, arts, sites }));
       }
 
       // ---- صفحات الرفع الشخصية: لكل عضو بوابته ومهامه هو بس، ومن غير أي حاجة تانية.
@@ -327,31 +340,21 @@ export default {
           };
           progress.done = progress.pieces.filter(x => x.art).length;
         } catch (e) {}
-        return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT, team, suplog, arts, progress }));
+        let site = null;
+        try { site = A.build.summary(await A.build.get(pid)); } catch (e) {}
+        return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT, team, suplog, arts, progress, site }));
       }
 
       // تشغيل خطة تطوير الموقع: تقسيم حقيقي، وبند بند بمكالمة موديل وملف
+      // مشروع كامل: مشروع + تقسيم + اجتماع + بند بند. البناء هو الشكل الافتراضي.
       if (p === '/api/dev') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
         const body = await request.json().catch(() => ({}));
-        const task = String(body.task || 'خطة تطوير الموقع').slice(0, 300);
-        const proj = await A.project.create({ task, owner: 'instinct', claims: [] });
-        await A.meet.appendTurn({ w: 'محمد', num: '01', me: true, t: 'المهمة: ' + task });
-        const pieces = await A.work.plan(task);
-        for (const it of pieces) {
-          const nm = A.identity.person(it.by).name;
-          await A.project.post(proj.id, { who: 'إنستنكت', num: '00', text: `التقسيم: ${it.title} → ${nm}`, kind: 'split' });
-          await A.meet.appendTurn({ w: 'إنستنكت', num: '00', t: `التقسيم: ${it.title} → ${nm}` });
-        }
-        const job = A.job.newJobId();
-        const at = Date.now();
-        await A.store.dbPut('run:' + job, { job, task, status: 'running', stage: 'talk:1', projectId: proj.id, pieces, at });
-        await A.store.dbPut('jidx:' + job, { job, task: task.slice(0, 120), status: 'running', stage: 'talk:1', at, upd: at });
-        await A.store.dbPut('jobproj:' + job, { job, projectId: proj.id, at });
-        // النقاش الأول (٣ أدوار عضو لعضو)، والتنفيذ يبدأ بعد آخر دور
-        await env.RUNQ.send({ jobId: job, step: 'talk:1' });
-        return json({ job, project: '/p?id=' + proj.id, pieces: pieces.map(x => ({ n: x.n, title: x.title, by: A.identity.person(x.by).name })) });
+        const task = String(body.task || 'تطوير الموقع').slice(0, 300);
+        const kind = String(body.kind || 'build') === 'text' ? 'text' : 'build';
+        const out = await A.work.start(env, { task, kind, brief: String(body.brief || '') });
+        return json({ job: out.job, project: '/p?id=' + out.project.id, kind, pieces: out.pieces.map(x => ({ n: x.n, title: x.title, by: A.identity.person(x.by).name, file: x.file || '' })) });
       }
 
       // نقاش حقيقي جوه المشروع (عضو لعضو)
@@ -491,47 +494,26 @@ export default {
       }
 
       // توزيع المهمة: الكلمات المفتاحية بتحدد العضو، ومحدش غيرنا بيدفع حاجة.
+      // خانة المهمة: بتفتح مشروع، والأعضاء بيتناقشوا ويقسّموا، وكل بند بيطلع ملف وينشره صاحبه
       if (p === '/api/dispatch') {
         if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         const body = await request.json().catch(() => ({}));
         const text = String(body.task || '').trim();
         if (!text) return json({ error: 'اكتب المهمة الأول.' }, 400);
-        const r = A.route.routeTask(text);
-        // الأول: كل واحد يقول أقوى حاجة عنده في المهمة دي، والتقسيم يمشي على كلامه
-        const rd = await A.round.run(text);
-        r.id = rd.owner;
-        r.why = rd.why + ' · ' + r.why;
-        const pick = await A.avail.pick(r.id);
-        if (pick.note) { r.why = pick.note + ' · ' + r.why; }
-        r.id = pick.id;
-        const cap = A.quota.capFor(text);
-        const q = await A.quota.claim(r.id, cap);
-        if (q.note) { r.why = q.note + ' · ' + r.why; }
-        r.id = q.id; r.waiting = !!q.waiting; r.cap = cap;
-        r.name = A.identity.person(q.id).name; r.role = A.identity.person(q.id).role;
-        if (r.model) {
-          const used = await auth.runsUsed(request);
-          if (used >= auth.CAP) return json({ error: `حد المهام اليومي (${auth.CAP}) خلص. جرّب بكرة.` }, 429);
-          const jobId = A.job.newJobId();
-          await auth.recordRun(request, jobId);
-          try { await A.steps.startSolo(env, jobId, text.slice(0, 2000), r.id); }
-          catch (e) { return json({ error: 'تعذر بدء المهمة. جرّب مرة أخرى.' }, 500, [auth.bumpRunsCookie(request)]); }
-          return json({ job: jobId, member: r.id, name: r.name, role: r.role, why: r.why, url: '/job?id=' + jobId }, 200, [auth.bumpRunsCookie(request)]);
-        }
+        const kind = (String(body.kind || '') === 'text' || !/(موقع|تطبيق|صفحة|متجر|لاندنج|واجهة|بورتفوليو|site|app|web|landing|portfolio)/i.test(text)) && String(body.kind || '') !== 'build'
+          ? 'text' : 'build';
+        const used = await auth.runsUsed(request);
+        if (used >= auth.CAP) return json({ error: `حد المهام اليومي (${auth.CAP}) خلص. جرّب بكرة.` }, 429);
         try {
-          const job = await A.instinct.assign(env, text, r.id);
-          const proj = await A.project.create({ task: text, owner: r.id, claims: (rd.rows || []).map(x => ({ name: x.name, num: x.num, claim: x.claim })) });
-          // الاجتماع الحي: المهمة بتتحط في الشات، والأعضاء بيردوا واحد ورا التاني قدامه
-          try {
-            await A.meet.appendTurn({ w: A.identity.person('me').name, num: A.identity.person('me').num, t: 'المهمة: ' + text });
-            ctx.waitUntil(A.meet.replyRound().catch(() => {}));
-          } catch (e) {}
-          try { await A.store.dbPut('jobproj:' + job, { job, projectId: proj.id, at: Date.now() }); } catch (e) {}
-          try { await A.project.plan(proj.id); } catch (e) {}
-          return json({ job, member: r.id, name: r.name, role: r.role, why: r.why, cap: r.cap, waiting: !!r.waiting, url: '/job?id=' + job, meeting: '/meeting', project: '/p?id=' + proj.id, queued: true });
+          const out = await A.work.start(env, { task: text, kind, brief: String(body.brief || '') });
+          await auth.recordRun(request, out.job);
+          return json({
+            job: out.job, kind, project: '/p?id=' + out.project.id, url: '/p?id=' + out.project.id,
+            pieces: out.pieces.map(x => ({ n: x.n, title: x.title, by: A.identity.person(x.by).name, file: x.file || '' })),
+          }, 200, [auth.bumpRunsCookie(request)]);
         } catch (e) {
-          return json({ error: e.message || 'تعذر تسجيل المهمة.' }, 400);
+          return json({ error: e.message || 'تعذر فتح المشروع.' }, 400);
         }
       }
 
