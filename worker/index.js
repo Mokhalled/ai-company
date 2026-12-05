@@ -215,6 +215,11 @@ export default {
           const grp = await A.groups.create(nm);
           return back(url, '/g?id=' + encodeURIComponent(grp.id));
         }
+        if (act === 'delete') {
+          const delId = String(form.get('id') || '');
+          if (delId) await A.groups.remove(delId);
+          return back(url, '/');
+        }
         const gid2 = String(form.get('id') || '');
         const text2 = String(form.get('text') || '').trim().slice(0, 800);
         const grp2 = await A.groups.get(gid2);
@@ -1028,6 +1033,8 @@ export default {
   async queue(batch, env) {
     const A = await app(env);
     // نبضة المشرف: كل رسالة tick بتشغّل المشرف وتبعت اللي بعدها بعد دقيقة
+    const rest = [];
+    let tickQueued = false;
     for (const m of batch.messages || []) {
       const body = (() => { try { return m.body || {}; } catch (e) { return {}; } })();
       if (body && body.groupReply && body.groupReply.id) {
@@ -1037,22 +1044,23 @@ export default {
         const nx = A.groups.nextMember(gr.member || 'instinct');
         if (nx) { try { await env.RUNQ.send({ groupReply: { id: gr.id, text: gr.text || '', member: nx } }); } catch (e) { console.log('group chain failed', e && e.message); } }
         m.ack();
-        return;
+        continue;
       }
       if (body && body.follow && body.follow.projectId) {
         try { await A.work.respond(env, body.follow.projectId, body.follow.text); }
         catch (e) { console.log('follow failed', e && e.message); }
         m.ack();
-        return;
+        continue;
       }
       if (body && body.tick) {
         try { await A.supervisor.tick(env); } catch (e) { console.log('tick failed', e && e.message); }
-        try { await env.RUNQ.send({ tick: true }, { delaySeconds: 60 }); } catch (e) { console.log('requeue failed', e && e.message); }
+        if (!tickQueued) { try { await env.RUNQ.send({ tick: true }, { delaySeconds: 60 }); } catch (e) { console.log('requeue failed', e && e.message); } tickQueued = true; }
         m.ack();
-        return;
+        continue;
       }
+      rest.push(m);
     }
-    for (const msg of batch.messages) {
+    for (const msg of rest) {
       try { await A.steps.handleStep(env, msg.body); msg.ack(); }
       catch (e) {
         const b = (() => { try { return msg.body || {}; } catch (x) { return {}; } })();
