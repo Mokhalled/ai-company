@@ -88,6 +88,7 @@ const back = (url, to, cookies = []) => {
 export default {
   async fetch(request, env, ctx) {
     const A = await app(env);
+    try { const on = await A.store.dbGet('ownername'); if (on && on.name) A.identity.setOwnerName(on.name); } catch (e) {}
     const url = new URL(request.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
     const { auth } = A;
@@ -116,6 +117,39 @@ export default {
         const grp = await A.groups.get(gid);
         if (!grp) return html(A.page.loginPage(), 404);
         return html(A.groupPage.groupPage({ g: grp }));
+      }
+
+      // اسم صاحب الحساب: تغييره في أي وقت
+      if (p === '/api/owner-name') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const form = await request.formData().catch(() => null);
+        const nm = form ? String(form.get('name') || '').trim().slice(0, 40) : '';
+        if (nm) {
+          const before = A.identity.ID.me.name;
+          await A.store.dbPut('ownername', { name: nm, at: Date.now() });
+          A.identity.setOwnerName(nm);
+          // نغيّر اسمه في الرسائل المحفوظة كمان (محمد بس، مش محمد شريك)
+          if (before && before !== nm) {
+            try {
+              for (const r of await A.store.dbList('proj:')) {
+                const pr = r.data || {};
+                if (!Array.isArray(pr.msgs)) continue;
+                let ch = false;
+                pr.msgs = pr.msgs.map(m => { if (m && m.who === before) { ch = true; return { ...m, who: nm }; } return m; });
+                if (ch) await A.store.dbPut('proj:' + pr.id, pr);
+              }
+              for (const r of await A.store.dbList('grp:')) {
+                const gr = r.data || {};
+                if (!Array.isArray(gr.msgs)) continue;
+                let ch = false;
+                gr.msgs = gr.msgs.map(m => { if (m && m.who === before) { ch = true; return { ...m, who: nm }; } return m; });
+                if (ch) await A.store.dbPut('grp:' + gr.id, gr);
+              }
+            } catch (e) {}
+          }
+        }
+        return back(url, String((form && form.get('back')) || '/'));
       }
 
       // إصلاح: نشر أي ملف متسجل كتسليم ومش منشور
@@ -160,7 +194,7 @@ export default {
         const text2 = String(form.get('text') || '').trim().slice(0, 800);
         const grp2 = await A.groups.get(gid2);
         if (!grp2 || !text2) return back(url, '/g?id=' + encodeURIComponent(gid2));
-        await A.groups.post(gid2, { who: 'محمد', num: '01', me: true, text: text2, kind: 'msg' });
+        await A.groups.post(gid2, { who: A.identity.ID.me.name, num: '01', me: true, text: text2, kind: 'msg' });
         let queued = false;
         try { await env.RUNQ.send({ groupReply: { id: gid2, text: text2, member: 'instinct' } }); queued = true; } catch (e) {}
         if (!queued) ctx.waitUntil(A.groups.answer(gid2, text2).catch(() => {}));
