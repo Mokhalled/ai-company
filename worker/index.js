@@ -375,7 +375,11 @@ export default {
           const arts2 = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid2).sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
           files = arts2.map(a => ({ name: a.file || ('piece-' + a.id + '.md'), url: (a.deploy && a.deploy.url) || ('/api/piece?id=' + a.id) }));
           site = A.build.summary(await A.build.get(pid2));
-          const planItems = (run2 && Array.isArray(run2.pieces)) ? run2.pieces : [];
+          const planItems = [];
+          for (const j of jobs2.slice().reverse()) {
+            const rr = j.job === job2 ? run2 : await A.store.dbGet('run:' + j.job);
+            if (rr && Array.isArray(rr.pieces)) for (const it of rr.pieces) planItems.push(it);
+          }
           const stg = String((run2 && run2.stage) || '');
           const stageText = !run2 ? 'لسه مفيش تنفيذ متسجل'
             : run2.status === 'done' ? 'خلص كل البنود'
@@ -527,11 +531,39 @@ export default {
             const text = String(f.get('text') || '').trim();
             if (text) {
               await A.project.post(id, { who: 'محمد', num: '01', me: true, text, kind: 'talk' });
-              ctx.waitUntil((async () => { try { await A.work.discussOne(id, 'instinct'); } catch (e) {} })());
+              // سؤال؟ عضو بيرد. طلب شغل؟ المشروع بيرجع شغال وبنود جديدة تتنفذ وتتنشر.
+              try { await env.RUNQ.send({ follow: { projectId: id, text } }); }
+              catch (e) { ctx.waitUntil((async () => { try { await A.work.respond(env, id, text); } catch (e2) {} })()); }
             }
           }
           return back(url, '/p?id=' + encodeURIComponent(id));
         } catch (e) { return json({ error: e.message }, 400); }
+      }
+
+      // حالة كل عضو الحقيقية دلوقتي: هو بيعمل إيه في اللحظة دي
+      if (p === '/api/team/live') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const pid = url.searchParams.get('project') || '';
+        const one = url.searchParams.get('id') || '';
+        let beats = [], st = {};
+        try { beats = await A.pulse.beats(); } catch (e) {}
+        try { st = await A.supervisor.state(); } catch (e) {}
+        let jobIds = null;
+        if (pid) {
+          try { jobIds = (await A.store.dbList('jobproj:')).map(r => r.data || {}).filter(j => j.projectId === pid).map(j => j.job); } catch (e) { jobIds = []; }
+        }
+        const members = ['instinct', 'mohamed', 'zylaro'].filter(id => !one || id === one).map(id => {
+          const b = beats.find(x => x.id === id) || {};
+          const s2 = st[id] || {};
+          const items = (s2.items || []).filter(i => !jobIds || jobIds.includes(i.job));
+          const cur = items.find(i => i.status !== 'done') || null;
+          return {
+            id, name: b.name || A.identity.person(id).name, num: b.num || A.identity.person(id).num,
+            pulse: String(b.text || ''), kind: String(b.kind || ''), at: Number(b.at || 0),
+            now: cur ? { task: String(cur.task || '').slice(0, 100), status: cur.status, age: Number(cur.age || 0) } : null,
+          };
+        });
+        return json({ members });
       }
 
       if (p === '/api/supervise') {
@@ -863,6 +895,12 @@ export default {
     // نبضة المشرف: كل رسالة tick بتشغّل المشرف وتبعت اللي بعدها بعد دقيقة
     for (const m of batch.messages || []) {
       const body = (() => { try { return m.body || {}; } catch (e) { return {}; } })();
+      if (body && body.follow && body.follow.projectId) {
+        try { await A.work.respond(env, body.follow.projectId, body.follow.text); }
+        catch (e) { console.log('follow failed', e && e.message); }
+        m.ack();
+        return;
+      }
       if (body && body.tick) {
         try { await A.supervisor.tick(env); } catch (e) { console.log('tick failed', e && e.message); }
         try { await env.RUNQ.send({ tick: true }, { delaySeconds: 60 }); } catch (e) { console.log('requeue failed', e && e.message); }
