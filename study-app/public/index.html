@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>مذاكرة</title><link rel="icon" href="logo.png"><link rel="stylesheet" href="app.css"><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0f3d3e"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="مذاكرة"></head>
+<body>
+<header id="top"><button id="back" hidden aria-label="رجوع">›</button><img src="logo.png" alt="" width="30" height="30" id="lg"><h1 id="title" data-sub="أهلاً، محمد">مذاكرة</h1><button id="tog" hidden aria-label="المحاضرات" style="margin-right:auto;background:none;border:1px solid #c9a24a;color:#fff;border-radius:15px;font-size:12px;padding:4px 10px;min-height:30px">المحاضرات ▾</button></header>
+<main id="home"><div id="hero" hidden></div><p class="sec">موادي</p><div id="list"></div></main>
+<section id="lib" hidden></section>
+<section id="reports" hidden><div id="wk"></div><div id="rview"><img id="rimg" alt="" decoding="async"><p id="rerr" class="small" hidden>تعذّر تحميل التقرير.</p></div></section>
+<section id="reader" hidden><div id="sticky">
+ <div id="audiobox" hidden>
+  <div id="asel" hidden></div>
+  <audio id="aud" preload="metadata"></audio>
+  <div class="ptop"><span id="atime" dir="ltr">0:00 / 0:00</span></div>
+  <div class="pstrip"><button id="afwd" class="skip" aria-label="تقديم ١٠ ثواني">↻١٠</button><button id="aback" class="skip" aria-label="رجوع ١٠ ثواني">١٠↺</button><input type="range" id="aseek" min="0" max="1000" value="0"><button id="aplay" class="pbtn" aria-label="تشغيل">▶</button></div>
+  <div id="smsg" class="small"></div>
+  <div id="lnote" class="small" hidden></div>
+ </div>
+ <div class="bar" id="tools" hidden><button id="prev">السابق</button><span class="pgbox">صفحة <input id="pg" type="number" min="1" inputmode="numeric"> / <b id="tot"></b></span><button id="next">التالي</button><button id="zout" class="zb">−</button><button id="zin" class="zb">+</button></div>
+ <div class="small" id="pnote"></div>
+ </div>
+ <div id="stage"><div id="pages"></div><div id="load">جاري التحميل…</div></div>
+</section>
+<nav id="bnav"><button data-t="home"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>الرئيسية</span></button><button data-t="lib"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h5v16H4zM10 4h5v16h-5zM16.5 5l4 1-3.5 14.5-4-1z"/></svg><span>المكتبة</span></button><button data-t="lec"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>المحاضرات</span></button><button data-t="rep"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5zM15 3v4h4M8 12h8M8 16h8"/></svg><span>التقارير</span></button></nav>
+<script src="pdfjs/pdf.min.js"></script><script src="subjects.js"></script><script src="app.js"></script>
+<script src="/offline.js"></script>
+</body></html>
