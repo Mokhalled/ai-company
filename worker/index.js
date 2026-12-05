@@ -119,6 +119,31 @@ export default {
         return html(A.groupPage.groupPage({ g: grp }));
       }
 
+      // آخر شغل عضو: الكود اللي بيكتبه دلوقتي، وآخر كود خلّصه، وآخر صورة عملها
+      if (p === '/api/member/last') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const mid = url.searchParams.get('id') || '';
+        const pr = A.identity.person(mid);
+        const wip = await A.store.dbGet('wip:' + mid);
+        const arts = (await A.store.dbList('art:')).map(r => r.data || {})
+          .filter(a => a.by === pr.name).sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
+        const withCode = arts.find(a => a.code && String(a.code).length > 200) || null;
+        const withImg = arts.find(a => a.outsourced && a.outsourced.url) || null;
+        let logo = '';
+        try {
+          if (withImg && withImg.projectId) {
+            const sum = A.build.summary(await A.build.get(withImg.projectId));
+            const imgFile = (sum.files || []).find(f => /\.(png|jpg|jpeg|webp|gif)$/i.test(f));
+            if (imgFile) logo = A.build.fileUrl(withImg.projectId, imgFile);
+          }
+        } catch (e) {}
+        return json({
+          now: (wip && !wip.done) ? { kind: wip.kind || 'code', file: wip.file || '', title: wip.title || '', at: wip.at || 0, project: wip.projectId || '' } : null,
+          code: withCode ? { file: withCode.file || '', at: withCode.at || 0, code: String(withCode.code).slice(0, 20000), url: (withCode.deploy && withCode.deploy.url) || '', title: withCode.title || '' } : null,
+          logo: logo ? { url: logo, model: (withImg.outsourced && withImg.outsourced.model) || '', at: withImg.at || 0 } : null,
+        });
+      }
+
       // اسم صاحب الحساب: تغييره في أي وقت
       if (p === '/api/owner-name') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
