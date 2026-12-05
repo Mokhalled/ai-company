@@ -21,6 +21,8 @@ async function app(env) {
       meetingPage: await import('../lib/meeting-page.js'),
       peoplePage: await import('../lib/people-page.js'),
       identity: await import('../lib/identity.js'),
+      art: await import('../lib/art.js'),
+      jobPage: await import('../lib/job-page.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -204,6 +206,36 @@ export default {
           ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job })
           : A.peoplePage.teamPage({ id, steps, rooms, lastJob: job, meeting });
         return html(page);
+      }
+
+      if (p === '/api/jobs') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        return json({ jobs: await A.steps.listRuns() });
+      }
+
+      if (p === '/job') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const id = url.searchParams.get('id') || '';
+        const run = id ? await A.store.dbGet('run:' + id) : null;
+        if (!run) return new Response('مفيش مهمة بالرقم ده.', { status: 404 });
+        const img = await A.art.loadImage(id);
+        return html(A.jobPage.jobPage({ job: id, run, img: img ? { at: img.at } : null }));
+      }
+
+      if (p === '/api/img') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const id = url.searchParams.get('job') || '';
+        const img = id ? await A.art.loadImage(id) : null;
+        if (!img || !img.b64) return new Response('مفيش صورة للمهمة دي.', { status: 404 });
+        const bin = Uint8Array.from(atob(img.b64), c => c.charCodeAt(0));
+        const dl = url.searchParams.get('download');
+        return new Response(bin, {
+          headers: {
+            'content-type': img.mime || 'image/png',
+            'cache-control': 'private, max-age=3600',
+            ...(dl ? { 'content-disposition': 'attachment; filename="ai-company-' + id.replace(/[^a-z0-9]/gi, '') + (String(img.mime || '').includes('jpeg') ? '.jpg' : '.png') + '"' } : {}),
+          },
+        });
       }
 
       if (p === '/api/file') {
