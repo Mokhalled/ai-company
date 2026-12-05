@@ -328,7 +328,8 @@ export default {
           return json(out);
         }
         const hb = await A.store.dbGet('sup:tick').catch(() => null);
-        return json({ tick: hb, state: await A.supervisor.state(), log: await A.supervisor.readLog() });
+        const jerr = await A.store.dbGet('jerr:' + (url.searchParams.get('job') || 'x')).catch(() => null);
+        return json({ tick: hb, jerr, state: await A.supervisor.state(), log: await A.supervisor.readLog() });
       }
 
       if (p === '/api/providers') {
@@ -404,6 +405,11 @@ export default {
         try {
           const job = await A.instinct.assign(env, text, r.id);
           const proj = await A.project.create({ task: text, owner: r.id, claims: (rd.rows || []).map(x => ({ name: x.name, num: x.num, claim: x.claim })) });
+          // الاجتماع الحي: المهمة بتتحط في الشات، والأعضاء بيردوا واحد ورا التاني قدامه
+          try {
+            await A.meet.appendTurn({ w: A.identity.person('me').name, num: A.identity.person('me').num, t: 'المهمة: ' + text });
+            ctx.waitUntil(A.meet.replyRound().catch(() => {}));
+          } catch (e) {}
           try { await A.project.plan(proj.id); } catch (e) {}
           return json({ job, member: r.id, name: r.name, role: r.role, why: r.why, cap: r.cap, waiting: !!r.waiting, url: '/job?id=' + job, meeting: '/meeting', project: '/p?id=' + proj.id, queued: true });
         } catch (e) {
@@ -444,11 +450,21 @@ export default {
         if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
         const body = await request.json().catch(() => ({}));
         try {
-          const m = await A.meet.say(String(body.text || ''), { jobId: String(body.job || '') });
-          return json({ ok: true, msgs: m.msgs.slice(-4) });
+          const text = String(body.text || '').trim();
+          if (!text) return json({ error: 'اكتب رسالة أولا.' }, 400);
+          const n = await A.meet.appendTurn({ w: 'محمد', me: true, t: text });
+          if (body.job) { try { await A.store.dbPut('steer', { job: String(body.job), text: text.slice(0, 300), at: Date.now() }); } catch (e) {} }
+          ctx.waitUntil(A.meet.replyRound().catch(() => {}));
+          return json({ ok: true, n, live: true });
         } catch (e) {
           return json({ error: e.message || 'مشكلة مؤقتة.' }, 400);
         }
+      }
+
+      if (p === '/api/meet/live') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const out = await A.meet.turns(Number(url.searchParams.get('n') || 0));
+        return json(out);
       }
 
       if (p === '/agent' || p === '/team') {
@@ -605,7 +621,14 @@ export default {
       }
     }
     for (const msg of batch.messages) {
-      try { await A.steps.handleStep(env, msg.body); msg.ack(); } catch (e) { msg.retry(); }
+      try { await A.steps.handleStep(env, msg.body); msg.ack(); }
+      catch (e) {
+        const b = (() => { try { return msg.body || {}; } catch (x) { return {}; } })();
+        const why = String((e && e.message) || e).slice(0, 300);
+        console.log('step failed', b && b.job, b && b.kind, b && b.phase, why);
+        try { await A.store.dbPut('jerr:' + (b.job || 'x'), { job: b.job, kind: b.kind, phase: b.phase, why, at: Date.now() }); } catch (x) {}
+        msg.retry();
+      }
     }
   },
 
