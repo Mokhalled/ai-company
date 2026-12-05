@@ -22,3 +22,7 @@ queue = "ai-company-runs"
 max_batch_size = 1
 max_batch_timeout = 0
 max_retries = 2
+
+# المشرف بيشتغل كل دقيقة، من غير ما حد يفتح الصفحة
+[triggers]
+crons = ["* * * * *"]

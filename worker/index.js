@@ -26,6 +26,16 @@ async function app(env) {
       instinct: await import('../lib/instinct.js'),
       uploadPage: await import('../lib/upload-page.js'),
       mohAuth: await import('../lib/moh-auth.js'),
+      route: await import('../lib/route.js'),
+      search: await import('../lib/search.js'),
+      outside: await import('../lib/outside.js'),
+      pulse: await import('../lib/pulse.js'),
+      avail: await import('../lib/avail.js'),
+      quota: await import('../lib/quota.js'),
+      round: await import('../lib/round.js'),
+      supervisor: await import('../lib/supervisor.js'),
+      project: await import('../lib/project.js'),
+      cg: await import('../lib/outside-chatgpt.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -52,7 +62,8 @@ function b64Of(buf) {
 }
 const MB4 = 4 * 1024 * 1024;
 
-const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...extra } });
+// الصفحات متتخزنش في المتصفح: كل طلب يجيب النسخة اللي على السيرفر دلوقتي.
+const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, must-revalidate', ...extra } });
 const json = (obj, status = 200, cookies = []) => {
   const h = new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   for (const c of cookies) h.append('set-cookie', c);
@@ -75,7 +86,11 @@ export default {
       if (p === '/') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const [rooms, manager, memory] = [await A.rooms.loadRooms(request), await A.rooms.loadManager(request), await A.memory.loadMemory()];
-        return html(A.page.appPage({ rooms, manager, memory }));
+        const av = await A.avail.all();
+        const pulses = (await A.pulse.beats()).map(p => ({ ...p, avail: av[p.id] }));
+        const jobs = await A.steps.listRuns();
+        const sup = await A.supervisor.state();
+        return html(A.page.appPage({ rooms, manager, memory, pulses, jobs, sup }));
       }
 
       // ---- صفحات الرفع الشخصية: لكل عضو بوابته ومهامه هو بس، ومن غير أي حاجة تانية.
@@ -269,6 +284,133 @@ export default {
         return json({ jobId, started: true }, 200, [auth.bumpRunsCookie(request)]);
       }
 
+      // فحص حقيقي لكل مزود: نداء صغير لكل واحد ونسجل النتيجة
+      if (p === '/p') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const pid = url.searchParams.get('id') || '';
+        const proj = await A.project.get(pid);
+        if (!proj) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
+        const st = await A.project.statusOf(proj);
+        return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT }));
+      }
+
+      if (p === '/projects') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const list = await A.project.list();
+        return html(A.page.projectsPage({ projects: list }));
+      }
+
+      if (p === '/api/project') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const f = await request.formData().catch(() => new URLSearchParams());
+        const id = String(f.get('id') || '');
+        const what = String(f.get('do') || '');
+        try {
+          if (what === 'rename') await A.project.rename(id, String(f.get('name') || ''));
+          else await A.project.say(id, String(f.get('text') || ''));
+          return back(url, '/p?id=' + encodeURIComponent(id));
+        } catch (e) { return json({ error: e.message }, 400); }
+      }
+
+      if (p === '/watch') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const st = await A.supervisor.state();
+        const lg = await A.supervisor.readLog();
+        return html(A.page.watchPage({ state: st, log: lg }));
+      }
+
+      if (p === '/api/supervise') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method === 'POST') {
+          const out = await A.supervisor.tick(env);
+          try { await env.RUNQ.send({ tick: true }, { delaySeconds: 60 }); out.chained = true; } catch (e) { out.chained = false; }
+          return json(out);
+        }
+        const hb = await A.store.dbGet('sup:tick').catch(() => null);
+        return json({ tick: hb, state: await A.supervisor.state(), log: await A.supervisor.readLog() });
+      }
+
+      if (p === '/api/providers') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const list = A.company.currentProviders();
+        const out = [];
+        for (const pv of list) {
+          const row = { id: pv.id, name: pv.name, model: pv.model || (pv.models || [])[0] || '', ok: false };
+          try {
+            const r = await A.company.ask(pv, [{ role: 'user', content: 'قل: تمام' }]);
+            row.ok = !!String(r.text || '').trim();
+            row.sample = String(r.text || '').slice(0, 40);
+          } catch (e) { row.err = String((e && e.message) || e).slice(0, 120); }
+          out.push(row);
+        }
+        return json({ count: out.length, providers: out });
+      }
+
+      if (p === '/api/quota') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        return json({ caps: A.quota.CAPS, used: await A.quota.summary(), reset: A.quota.resetAt() });
+      }
+
+      if (p === '/api/avail') {
+        if (request.method === 'POST') {
+          if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+          const b = await request.json().catch(() => ({}));
+          const until = b.until ? Number(b.until) : (b.hours ? Date.now() + Number(b.hours) * 3600000 : 0);
+          await A.avail.set(String(b.member || ''), until, String(b.note || ''));
+          return json({ ok: true, status: await A.avail.status(String(b.member || '')) });
+        }
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        return json({ all: await A.avail.all() });
+      }
+
+      if (p === '/api/search') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const q = url.searchParams.get('q') || '';
+        if (url.searchParams.get('engines')) return json({ q, engines: await A.search.engines(q) });
+        const out = await A.search.webSearch(q, 4);
+        return json({ q, engine: out.engine, results: out.results.map(r => ({ title: r.title, url: r.url, snippet: r.snippet })) });
+      }
+
+      // توزيع المهمة: الكلمات المفتاحية بتحدد العضو، ومحدش غيرنا بيدفع حاجة.
+      if (p === '/api/dispatch') {
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const body = await request.json().catch(() => ({}));
+        const text = String(body.task || '').trim();
+        if (!text) return json({ error: 'اكتب المهمة الأول.' }, 400);
+        const r = A.route.routeTask(text);
+        // الأول: كل واحد يقول أقوى حاجة عنده في المهمة دي، والتقسيم يمشي على كلامه
+        const rd = await A.round.run(text);
+        r.id = rd.owner;
+        r.why = rd.why + ' · ' + r.why;
+        const pick = await A.avail.pick(r.id);
+        if (pick.note) { r.why = pick.note + ' · ' + r.why; }
+        r.id = pick.id;
+        const cap = A.quota.capFor(text);
+        const q = await A.quota.claim(r.id, cap);
+        if (q.note) { r.why = q.note + ' · ' + r.why; }
+        r.id = q.id; r.waiting = !!q.waiting; r.cap = cap;
+        r.name = A.identity.person(q.id).name; r.role = A.identity.person(q.id).role;
+        if (r.model) {
+          const used = await auth.runsUsed(request);
+          if (used >= auth.CAP) return json({ error: `حد المهام اليومي (${auth.CAP}) خلص. جرّب بكرة.` }, 429);
+          const jobId = A.job.newJobId();
+          await auth.recordRun(request, jobId);
+          try { await A.steps.startSolo(env, jobId, text.slice(0, 2000), r.id); }
+          catch (e) { return json({ error: 'تعذر بدء المهمة. جرّب مرة أخرى.' }, 500, [auth.bumpRunsCookie(request)]); }
+          return json({ job: jobId, member: r.id, name: r.name, role: r.role, why: r.why, url: '/job?id=' + jobId }, 200, [auth.bumpRunsCookie(request)]);
+        }
+        try {
+          const job = await A.instinct.assign(env, text, r.id);
+          const proj = await A.project.create({ task: text, owner: r.id, claims: (rd.rows || []).map(x => ({ name: x.name, num: x.num, claim: x.claim })) });
+          try { await A.project.plan(proj.id); } catch (e) {}
+          return json({ job, member: r.id, name: r.name, role: r.role, why: r.why, cap: r.cap, waiting: !!r.waiting, url: '/job?id=' + job, meeting: '/meeting', project: '/p?id=' + proj.id, queued: true });
+        } catch (e) {
+          return json({ error: e.message || 'تعذر تسجيل المهمة.' }, 400);
+        }
+      }
+
       if (p === '/api/progress') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         return json(await A.steps.runProgress(url.searchParams.get('job') || ''));
@@ -280,7 +422,21 @@ export default {
         const meet = await A.meet.load();
         const last = await A.store.dbGet('job:last');
         const job = last && last.status === 'running' ? String(last.job || '') : '';
-        return html(A.meetingPage.meetingPage({ meeting: meet, job }));
+        const outside = await A.outside.thread();
+        const round = await A.round.last();
+        return html(A.meetingPage.meetingPage({ meeting: meet, job, outside, round }));
+      }
+
+      if (p === '/api/outside') {
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const body = await request.json().catch(() => ({}));
+        try {
+          const rec = await A.outside.exchange(String(body.topic || ''), String(body.manager || ''));
+          return json({ ok: true, brief: rec.brief, topic: rec.topic, model: rec.model });
+        } catch (e) {
+          return json({ error: e.message || 'مش قادر أجيب رأي خارجي دلوقتي.' }, 400);
+        }
       }
 
       if (p === '/api/say') {
@@ -305,8 +461,10 @@ export default {
         const steps = rows.map(r => ({ key: r.id.slice(('step:' + job + ':').length), team: (r.data && r.data.team) || r.id.slice(('step:' + job + ':').length).split(':')[1], data: r.data }));
         const rooms = await A.rooms.loadRooms(request);
         const meeting = await A.rooms.loadMeeting(request);
+        const pulseRow = await A.store.dbGet('pulse:' + id);
+        const qs = await A.quota.summary();
         const page = p === '/agent'
-          ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job })
+          ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job, pulse: pulseRow || null, quota: qs[id] || null })
           : A.peoplePage.teamPage({ id, steps, rooms, lastJob: job, meeting });
         return html(page);
       }
@@ -428,7 +586,30 @@ export default {
     }
   },
 
+  // كل دقيقة: المشرف بيمشي على الشغل، من غير ما حد يفتح الصفحة
+  async scheduled(event, env, ctx) {
+    const A = await app(env);
+    try { await A.supervisor.tick(env); } catch (e) { console.log('supervisor tick failed', e && e.message); }
+  },
+
   async queue(batch, env) {
+    const A = await app(env);
+    // نبضة المشرف: كل رسالة tick بتشغّل المشرف وتبعت اللي بعدها بعد دقيقة
+    for (const m of batch.messages || []) {
+      const body = (() => { try { return m.body || {}; } catch (e) { return {}; } })();
+      if (body && body.tick) {
+        try { await A.supervisor.tick(env); } catch (e) { console.log('tick failed', e && e.message); }
+        try { await env.RUNQ.send({ tick: true }, { delaySeconds: 60 }); } catch (e) { console.log('requeue failed', e && e.message); }
+        m.ack();
+        return;
+      }
+    }
+    for (const msg of batch.messages) {
+      try { await A.steps.handleStep(env, msg.body); msg.ack(); } catch (e) { msg.retry(); }
+    }
+  },
+
+  async __legacyQueue(batch, env) {
     const A = await app(env);
     for (const msg of batch.messages) {
       try {
