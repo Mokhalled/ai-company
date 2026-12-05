@@ -148,8 +148,10 @@ export default {
         let task = '';
         try { task = String((await request.json()).task || '').trim(); } catch {}
         if (!task) return json({ error: 'task required' }, 400);
-        if (auth.runsToday(request) >= auth.CAP) return json({ error: `Daily limit reached (${auth.CAP} runs a day). Try again tomorrow.` }, 429);
+        const used = await auth.runsUsed(request);
+        if (used >= auth.CAP) return json({ error: `Daily limit reached (${auth.CAP} runs a day). Try again tomorrow.` }, 429);
         const jobId = A.job.newJobId();
+        await auth.recordRun(request, jobId);
         try {
           await A.steps.startRun(env, jobId, task.slice(0, 2000));
         } catch (e) {
