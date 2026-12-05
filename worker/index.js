@@ -118,6 +118,15 @@ export default {
         return html(A.groupPage.groupPage({ g: grp }));
       }
 
+      // إصلاح: نشر أي ملف متسجل كتسليم ومش منشور
+      if (p === '/api/repair') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const b = await request.json().catch(() => ({}));
+        const out = await A.work.republish(env, String(b.project || ''));
+        return json({ ok: true, published: out });
+      }
+
       if (p === '/api/group/live') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         const grp = await A.groups.get(url.searchParams.get('id') || '');
@@ -152,7 +161,9 @@ export default {
         const grp2 = await A.groups.get(gid2);
         if (!grp2 || !text2) return back(url, '/g?id=' + encodeURIComponent(gid2));
         await A.groups.post(gid2, { who: 'محمد', num: '01', me: true, text: text2, kind: 'msg' });
-        ctx.waitUntil(A.groups.answer(gid2, text2).catch(() => {}));
+        let queued = false;
+        try { await env.RUNQ.send({ groupReply: { id: gid2, text: text2, member: 'instinct' } }); queued = true; } catch (e) {}
+        if (!queued) ctx.waitUntil(A.groups.answer(gid2, text2).catch(() => {}));
         return back(url, '/g?id=' + encodeURIComponent(gid2));
       }
 
@@ -960,6 +971,15 @@ export default {
     // نبضة المشرف: كل رسالة tick بتشغّل المشرف وتبعت اللي بعدها بعد دقيقة
     for (const m of batch.messages || []) {
       const body = (() => { try { return m.body || {}; } catch (e) { return {}; } })();
+      if (body && body.groupReply && body.groupReply.id) {
+        const gr = body.groupReply;
+        try { await A.groups.replyOne(gr.id, gr.text || '', gr.member || 'instinct'); }
+        catch (e) { console.log('group reply failed', e && e.message); }
+        const nx = A.groups.nextMember(gr.member || 'instinct');
+        if (nx) { try { await env.RUNQ.send({ groupReply: { id: gr.id, text: gr.text || '', member: nx } }); } catch (e) { console.log('group chain failed', e && e.message); } }
+        m.ack();
+        return;
+      }
       if (body && body.follow && body.follow.projectId) {
         try { await A.work.respond(env, body.follow.projectId, body.follow.text); }
         catch (e) { console.log('follow failed', e && e.message); }
