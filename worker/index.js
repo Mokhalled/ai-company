@@ -39,6 +39,7 @@ async function app(env) {
       opinions: await import('../lib/opinions.js'),
       opinionsPage: await import('../lib/opinions-page.js'),
       work: await import('../lib/work.js'),
+      chatgptPage: await import('../lib/chatgpt-task-page.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -313,11 +314,24 @@ export default {
         }
         const job = A.job.newJobId();
         const at = Date.now();
-        await A.store.dbPut('run:' + job, { job, task, status: 'running', stage: 'piece:1', projectId: proj.id, pieces, at });
-        await A.store.dbPut('jidx:' + job, { job, task: task.slice(0, 120), status: 'running', stage: 'piece:1', at, upd: at });
+        await A.store.dbPut('run:' + job, { job, task, status: 'running', stage: 'talk:1', projectId: proj.id, pieces, at });
+        await A.store.dbPut('jidx:' + job, { job, task: task.slice(0, 120), status: 'running', stage: 'talk:1', at, upd: at });
         await A.store.dbPut('jobproj:' + job, { job, projectId: proj.id, at });
-        await env.RUNQ.send({ jobId: job, step: 'piece:1' });
+        // النقاش الأول (٣ أدوار عضو لعضو)، والتنفيذ يبدأ بعد آخر دور
+        await env.RUNQ.send({ jobId: job, step: 'talk:1' });
         return json({ job, project: '/p?id=' + proj.id, pieces: pieces.map(x => ({ n: x.n, title: x.title, by: A.identity.person(x.by).name })) });
+      }
+
+      // نقاش حقيقي جوه المشروع (عضو لعضو)
+      if (p === '/api/discuss') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const body = await request.json().catch(() => ({}));
+        const pid = String(body.projectId || '');
+        try {
+          const out = await A.work.discuss(pid);
+          return json({ ok: true, project: '/p?id=' + pid, msgs: (out.msgs || []).length });
+        } catch (e) { return json({ error: e.message }, 400); }
       }
 
       // تحميل ملف البند
@@ -363,6 +377,15 @@ export default {
         return html(A.page.projectsPage({ projects: list }));
       }
 
+      if (p === '/api/project/live') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const proj = await A.project.get(url.searchParams.get('id') || '');
+        if (!proj) return json({ error: 'not found' }, 404);
+        const all = proj.msgs || [];
+        const n = Number(url.searchParams.get('n') || 0) || 0;
+        return json({ total: all.length, msgs: all.slice(n).map(m => ({ ...m, quote: m.replyTo != null && all[m.replyTo] ? { who: all[m.replyTo].who, text: String(all[m.replyTo].text || '').slice(0, 80) } : null })) });
+      }
+
       if (p === '/api/project') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -371,7 +394,13 @@ export default {
         const what = String(f.get('do') || '');
         try {
           if (what === 'rename') await A.project.rename(id, String(f.get('name') || ''));
-          else await A.project.say(id, String(f.get('text') || ''));
+          else {
+            const text = String(f.get('text') || '').trim();
+            if (text) {
+              await A.project.post(id, { who: 'محمد', num: '01', me: true, text, kind: 'talk' });
+              ctx.waitUntil((async () => { try { await A.work.discussOne(id, 'instinct'); } catch (e) {} })());
+            }
+          }
           return back(url, '/p?id=' + encodeURIComponent(id));
         } catch (e) { return json({ error: e.message }, 400); }
       }
@@ -607,7 +636,56 @@ export default {
         if (!run) return new Response('مفيش مهمة بالرقم ده.', { status: 404 });
         const img = await A.art.loadImage(id);
         const file = await A.instinct.fileFor(id);
-        return html(A.jobPage.jobPage({ job: id, run, img: img ? { at: img.at } : null, file: file ? { name: file.name } : null }));
+        // النقاش والبنود والملفات — الصفحة ما تبقاش فاضية أبدًا
+        const jp = await A.store.dbGet('jobproj:' + id);
+        const proj = jp && jp.projectId ? await A.project.get(jp.projectId) : null;
+        const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.job === id);
+        const discussion = proj ? (proj.msgs || []) : [];
+        const inline = String(run.result || '').trim() || arts.map(a => '## ' + a.title + '\n\n' + a.text).join('\n\n');
+        return html(A.jobPage.jobPage({
+          job: id, run, img: img ? { at: img.at } : null,
+          file: file ? { name: file.name } : null,
+          discussion, pieces: arts.map(a => ({ title: a.title, by: a.by, num: a.num, id: a.id })),
+          inline,
+        }));
+      }
+
+      // مساهمة عضو (زي كود من ChatGPT) في نقاش المشروع
+      if (p === '/api/contribute') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const body = await request.json().catch(() => ({}));
+        const pid = String(body.projectId || '');
+        if (!pid) return json({ error: 'projectId مطلوب' }, 400);
+        await A.project.post(pid, { who: String(body.who || 'عضو'), num: String(body.num || ''), text: String(body.text || '').slice(0, 1500), kind: 'contribution' });
+        return json({ ok: true });
+      }
+
+      // صفحة المهمة اللي كتبها ChatGPT (حساب مجاني)
+      if (p === '/task') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        return new Response(A.chatgptPage.CHATGPT_TASK_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+      }
+
+      // نفس شكل البيانات اللي الصفحة بتطلبه
+      if (p === '/api/task') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const id = url.searchParams.get('id') || '';
+        const run = id ? await A.store.dbGet('run:' + id) : null;
+        if (!run) return json({ error: 'not found' }, 404);
+        const jp = await A.store.dbGet('jobproj:' + id);
+        const proj = jp && jp.projectId ? await A.project.get(jp.projectId) : null;
+        const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.job === id);
+        const messages = ((proj && proj.msgs) || []).map(m => ({ author: String(m.who || '') + (m.num ? ' #' + m.num : ''), text: String(m.text || ''), at: m.at ? new Date(Number(m.at)).toISOString() : '' }));
+        const resultText = String(run.result || '').trim() || arts.map(a => a.title + '\n' + a.text).join('\n\n');
+        const files = arts.map(a => ({ name: 'piece-' + a.id + '.md', url: '/api/piece?id=' + a.id }));
+        return json({
+          title: String(run.task || ''),
+          status: run.status === 'done' ? 'خلص' : run.status === 'error' ? 'وقف' : 'شغال',
+          messages,
+          result_text: resultText,
+          files,
+        });
       }
 
       if (p === '/api/photo') {
