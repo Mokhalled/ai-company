@@ -292,7 +292,42 @@ export default {
         const proj = await A.project.get(pid);
         if (!proj) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
         const st = await A.project.statusOf(proj);
-        return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT }));
+        // حالة المشرف والشغل بتاع المشروع ده، جوّه الصفحة نفسها
+        let team = [], suplog = [], arts = [], progress = null;
+        try {
+          const jobs = (await A.store.dbList('jobproj:')).map(r => r.data || {}).filter(j => j.projectId === pid).map(j => j.job);
+          const runs = [];
+          for (const j of jobs) { const r = await A.store.dbGet('run:' + j); if (r) runs.push(r); }
+          const run = runs.sort((a, b) => Number(b.at || 0) - Number(a.at || 0))[0] || null;
+          const live = await A.supervisor.state();
+          team = ['instinct', 'mohamed', 'zylaro'].map(id => {
+            const s2 = live[id] || {};
+            const items = (s2.items || []).filter(i => jobs.includes(i.job));
+            return { id, cur: items.find(i => i.status !== 'done') || null };
+          });
+          suplog = (await A.supervisor.readLog()).filter(e => e.job && jobs.includes(e.job)).slice(0, 6);
+          arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid)
+            .sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
+          const planItems = (run && Array.isArray(run.pieces)) ? run.pieces : [];
+          const stage = String((run && run.stage) || '');
+          const stageText = !run ? 'لسه مفيش تنفيذ متسجل'
+            : run.status === 'done' ? 'خلص كل البنود'
+            : stage.startsWith('talk') ? 'الاجتماع شغال، وبعدها التنفيذ'
+            : stage.startsWith('piece') ? 'بينفذ البنود: ' + stage.replace('piece:', 'بند ') + ' من ' + planItems.length
+            : 'شغال';
+          progress = {
+            stageText,
+            done: 0,
+            total: planItems.length,
+            pieces: planItems.map(it => {
+              const nm = A.identity.person(it.by).name;
+              const art = arts.find(a => a.by === nm && String(a.title || '') === String(it.title || '')) || null;
+              return { n: it.n, title: it.title, by: nm, art };
+            }),
+          };
+          progress.done = progress.pieces.filter(x => x.art).length;
+        } catch (e) {}
+        return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT, team, suplog, arts, progress }));
       }
 
       // تشغيل خطة تطوير الموقع: تقسيم حقيقي، وبند بند بمكالمة موديل وملف
@@ -368,18 +403,10 @@ export default {
         } catch (e) { return json({ error: e.message }, 400); }
       }
 
-      if (p === '/desk') {
+      // السطحين اللي اتشالوا: بيحوّلوا على المشاريع بدل ما يفضلوا لينكات ميتة
+      if (p === '/desk' || p === '/watch') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
-        const live = await A.supervisor.state();
-        const projects = await A.project.list();
-        const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId);
-        return html(A.page.deskPage({ live, projects, arts }));
-      }
-
-      if (p === '/projects') {
-        if (!auth.isAuthed(request)) return back(url, '/api/login');
-        const list = await A.project.list();
-        return html(A.page.projectsPage({ projects: list }));
+        return back(url, '/');
       }
 
       if (p === '/api/project/live') {
@@ -408,13 +435,6 @@ export default {
           }
           return back(url, '/p?id=' + encodeURIComponent(id));
         } catch (e) { return json({ error: e.message }, 400); }
-      }
-
-      if (p === '/watch') {
-        if (!auth.isAuthed(request)) return back(url, '/api/login');
-        const st = await A.supervisor.state();
-        const lg = await A.supervisor.readLog();
-        return html(A.page.watchPage({ state: st, log: lg }));
       }
 
       if (p === '/api/supervise') {
