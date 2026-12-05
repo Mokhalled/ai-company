@@ -1,0 +1,21 @@
+name = "ai-company-mk"
+main = "worker/index.js"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
+
+# One message = one step of a run (one model call). Batch size 1 so a single bad
+# step cannot force its neighbours to be redelivered, and retries are capped at 2
+# so a broken run costs at most 3 reads instead of looping through the daily cap.
+[[queues.producers]]
+binding = "RUNQ"
+queue = "ai-company-runs"
+
+[[queues.consumers]]
+queue = "ai-company-runs"
+max_batch_size = 1
+max_batch_timeout = 0
+max_retries = 2
