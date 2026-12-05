@@ -41,6 +41,8 @@ async function app(env) {
       work: await import('../lib/work.js'),
       build: await import('../lib/build.js'),
       chatgptPage: await import('../lib/chatgpt-task-page.js'),
+      projectDetail: await import('../lib/project-detail-page.js'),
+      chatgptTask2: await import('../lib/chatgpt-task-page-v2.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -345,6 +347,25 @@ export default {
         return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT, team, suplog, arts, progress, site }));
       }
 
+      // كود كتبه ChatGPT (حساب مجاني): صفحة تفاصيل المشروع، على مسار لوحده عشان ما تكسرش /p
+      if (p === '/pd') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const pid2 = url.searchParams.get('id') || '';
+        const proj2 = await A.project.get(pid2);
+        if (!proj2) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
+        const st2 = await A.project.statusOf(proj2);
+        let stage = '', job2 = '', result = '', files = [];
+        try {
+          const jobs2 = (await A.store.dbList('jobproj:')).map(r => r.data || {}).filter(j => j.projectId === pid2).map(j => j.job);
+          job2 = jobs2[0] || '';
+          const run2 = job2 ? await A.store.dbGet('run:' + job2) : null;
+          if (run2) { stage = String(run2.stage || ''); result = String(run2.result || ''); }
+          const arts2 = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid2);
+          files = arts2.map(a => ({ name: a.file || ('piece-' + a.id + '.md'), url: (a.deploy && a.deploy.url) || ('/api/piece?id=' + a.id) }));
+        } catch (e) {}
+        return html(A.projectDetail.projectPage({ p: proj2, st: st2, stage, job: job2, result, files }));
+      }
+
       // تشغيل خطة تطوير الموقع: تقسيم حقيقي، وبند بند بمكالمة موديل وملف
       // مشروع كامل: مشروع + تقسيم + اجتماع + بند بند. البناء هو الشكل الافتراضي.
       if (p === '/api/dev') {
@@ -419,6 +440,41 @@ export default {
         const all = proj.msgs || [];
         const n = Number(url.searchParams.get('n') || 0) || 0;
         return json({ total: all.length, msgs: all.slice(n).map(m => ({ ...m, quote: m.replyTo != null && all[m.replyTo] ? { who: all[m.replyTo].who, text: String(all[m.replyTo].text || '').slice(0, 80) } : null })) });
+      }
+
+      // كود كتبه ChatGPT (حساب مجاني): شات خاص لكل عضو جوه المشروع، محفوظ لوحده
+      if (p === '/api/project/private') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const allowed = ['instinct', 'mohamed', 'zylaro'];
+        let body = {};
+        if (request.method === 'POST') body = await request.json().catch(() => ({}));
+        const pid3 = String(request.method === 'GET' ? url.searchParams.get('id') || '' : body.projectId || '');
+        const member = String(request.method === 'GET' ? url.searchParams.get('member') || '' : body.member || '');
+        if (!pid3 || !allowed.includes(member)) return json({ error: 'بيانات المشروع أو العضو غير صحيحة.' }, 400);
+        const proj3 = await A.project.get(pid3);
+        if (!proj3) return json({ error: 'المشروع غير موجود.' }, 404);
+        const key = 'projpriv:' + pid3 + ':' + member;
+        if (request.method === 'GET') return json({ projectId: pid3, member, messages: (await A.store.dbGet(key)) || [] });
+        if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+        const text3 = String(body.text || '').trim().slice(0, 500);
+        if (!text3) return json({ error: 'اكتب رسالتك الأول.' }, 400);
+        const person = A.identity.person(member);
+        const history = (await A.store.dbGet(key)) || [];
+        history.push({ who: 'محمد', num: '01', me: true, text: text3, at: Date.now() });
+        await A.store.dbPut(key, history.slice(-40));
+        try {
+          const conversation = history.slice(-12).map(m => ({ role: m.me ? 'user' : 'assistant', content: String(m.text || '').slice(0, 1200) }));
+          const response = await A.company.ask(A.company.coordinator(), [
+            { role: 'system', content: 'أنت ' + person.name + '، رقمك #' + person.num + '، ودورك: ' + person.role + '. أنت عضو في شركة صغيرة مع محمد. دي محادثة خاصة بينك وبين محمد داخل مشروع محدد. رد بالمصري الطبيعي، بشكل مباشر وعملي. خليك في حدود مشروعك وماتدّعيش إنك نفذت حاجة لسه ما اتنفذتش.' },
+            ...conversation,
+          ]);
+          history.push({ who: person.name, num: person.num, me: false, text: A.company.cleanResult(response.text).slice(0, 2000), at: Date.now() });
+          const saved = history.slice(-40);
+          await A.store.dbPut(key, saved);
+          return json({ ok: true, projectId: pid3, member, messages: saved });
+        } catch (e) {
+          return json({ error: 'العضو مش قادر يرد دلوقتي. رسالتك محفوظة.', messages: history }, 502);
+        }
       }
 
       if (p === '/api/project') {
@@ -675,6 +731,12 @@ export default {
       }
 
       // نفس شكل البيانات اللي الصفحة بتطلبه
+      // كود كتبه ChatGPT (حساب مجاني): نسخة صفحة المهمة بتاعته، على /task2 لحد ما تتأكد
+      if (p === '/task2') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        return html(A.chatgptTask2.CHATGPT_TASK_PAGE);
+      }
+
       if (p === '/api/task') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         const id = url.searchParams.get('id') || '';
