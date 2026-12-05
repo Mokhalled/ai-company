@@ -434,6 +434,7 @@ export default {
             await A.meet.appendTurn({ w: A.identity.person('me').name, num: A.identity.person('me').num, t: 'المهمة: ' + text });
             ctx.waitUntil(A.meet.replyRound().catch(() => {}));
           } catch (e) {}
+          try { await A.store.dbPut('jobproj:' + job, { job, projectId: proj.id, at: Date.now() }); } catch (e) {}
           try { await A.project.plan(proj.id); } catch (e) {}
           return json({ job, member: r.id, name: r.name, role: r.role, why: r.why, cap: r.cap, waiting: !!r.waiting, url: '/job?id=' + job, meeting: '/meeting', project: '/p?id=' + proj.id, queued: true });
         } catch (e) {
@@ -503,8 +504,9 @@ export default {
         const meeting = await A.rooms.loadMeeting(request);
         const pulseRow = await A.store.dbGet('pulse:' + id);
         const qs = await A.quota.summary();
+        const liveAll = await A.supervisor.state();
         const page = p === '/agent'
-          ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job, pulse: pulseRow || null, quota: qs[id] || null })
+          ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job, pulse: pulseRow || null, quota: qs[id] || null, live: liveAll[id] || null })
           : A.peoplePage.teamPage({ id, steps, rooms, lastJob: job, meeting });
         return html(page);
       }
