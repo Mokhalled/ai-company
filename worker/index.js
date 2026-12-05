@@ -16,6 +16,11 @@ async function app(env) {
       steps: await import('../lib/runsteps.js'),
       log: await import('../lib/log.js'),
       job: await import('../lib/job.js'),
+      store: await import('../lib/store.js'),
+      meet: await import('../lib/meet.js'),
+      meetingPage: await import('../lib/meeting-page.js'),
+      peoplePage: await import('../lib/people-page.js'),
+      identity: await import('../lib/identity.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -163,6 +168,56 @@ export default {
       if (p === '/api/progress') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         return json(await A.steps.runProgress(url.searchParams.get('job') || ''));
+      }
+
+
+      if (p === '/meeting') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const meet = await A.meet.load();
+        const last = await A.store.dbGet('job:last');
+        const job = last && last.status === 'running' ? String(last.job || '') : '';
+        return html(A.meetingPage.meetingPage({ meeting: meet, job }));
+      }
+
+      if (p === '/api/say') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const body = await request.json().catch(() => ({}));
+        try {
+          const m = await A.meet.say(String(body.text || ''), { jobId: String(body.job || '') });
+          return json({ ok: true, msgs: m.msgs.slice(-4) });
+        } catch (e) {
+          return json({ error: e.message || 'مشكلة مؤقتة.' }, 400);
+        }
+      }
+
+      if (p === '/agent' || p === '/team') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const id = url.searchParams.get('id') || 'research';
+        const last = await A.store.dbGet('job:last');
+        const job = last ? String(last.job || '') : '';
+        const rows = job ? await A.store.dbList('step:' + job + ':') : [];
+        const steps = rows.map(r => ({ key: r.id.slice(('step:' + job + ':').length), team: (r.data && r.data.team) || r.id.slice(('step:' + job + ':').length).split(':')[1], data: r.data }));
+        const rooms = await A.rooms.loadRooms(request);
+        const meeting = await A.rooms.loadMeeting(request);
+        const page = p === '/agent'
+          ? A.peoplePage.agentPage({ id, steps, rooms, lastJob: job })
+          : A.peoplePage.teamPage({ id, steps, rooms, lastJob: job, meeting });
+        return html(page);
+      }
+
+      if (p === '/api/file') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const job = url.searchParams.get('job') || '';
+        const run = job ? await A.store.dbGet('run:' + job) : null;
+        const body = (run && run.result) || '';
+        if (!body) return new Response('مفيش ملف للمهمة دي.', { status: 404 });
+        return new Response('\ufeff' + body, {
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'content-disposition': 'attachment; filename="ai-company-' + job.replace(/[^a-z0-9]/gi, '') + '.txt"',
+          },
+        });
       }
 
       // The queue is the normal path; this is the same call when no queue is bound.
