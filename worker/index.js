@@ -193,6 +193,18 @@ export default {
         return json({ ok: true, published: out });
       }
 
+      // فتح موضوع في الجروب: التلاتة يتكلموا فيه
+      if (p === '/api/group/topic') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const b = await request.json().catch(() => ({}));
+        const gid3 = String(b.id || '');
+        const grp3 = await A.groups.get(gid3);
+        if (!grp3) return json({ error: 'مفيش جروب بالرقم ده.' }, 404);
+        await env.RUNQ.send({ groupTopic: { id: gid3, topic: String(b.topic || ''), brief: String(b.brief || ''), member: 'instinct' } });
+        return json({ ok: true, group: '/g?id=' + gid3, topic: String(b.topic || ''), members: 3 });
+      }
+
       if (p === '/api/group/live') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
         const grp = await A.groups.get(url.searchParams.get('id') || '');
@@ -1044,6 +1056,15 @@ export default {
     let tickQueued = false;
     for (const m of batch.messages || []) {
       const body = (() => { try { return m.body || {}; } catch (e) { return {}; } })();
+      if (body && body.groupTopic && body.groupTopic.id) {
+        const gt = body.groupTopic;
+        try { await A.groups.topicTurn(gt.id, { topic: gt.topic || '', brief: gt.brief || '', member: gt.member || 'instinct' }); }
+        catch (e) { console.log('topic turn failed', e && e.message); }
+        const nxt = A.groups.nextMember(gt.member || 'instinct');
+        if (nxt) { try { await env.RUNQ.send({ groupTopic: { id: gt.id, topic: gt.topic || '', brief: gt.brief || '', member: nxt } }); } catch (e) { console.log('topic chain failed', e && e.message); } }
+        m.ack();
+        continue;
+      }
       if (body && body.groupReply && body.groupReply.id) {
         const gr = body.groupReply;
         try { await A.groups.replyOne(gr.id, gr.text || '', gr.member || 'instinct'); }
