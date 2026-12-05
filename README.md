@@ -3,7 +3,7 @@
 A tiny "AI company" you can hand a task to. Models hold a short meeting, say what each is
 strongest at, the coordinator splits the work, each model does its part, a different model
 reviews each part, and the coordinator merges everything into one final result plus a summary.
-The page shows the whole conversation live.
+The page shows the whole conversation.
 
 Zero dependencies. Node 18+ only, no `npm install`.
 
@@ -47,31 +47,36 @@ To list what a Gemini key can actually use:
 curl -s "https://generativelanguage.googleapis.com/v1beta/models?key=$GEMINI_API_KEY" | jq -r '.models[].name'
 ```
 
-## Deploy on Render (free, no card)
+## Deploy on Vercel (free, no card)
 
-Render deploys from a Git repo, so the code has to be in GitHub/GitLab/Bitbucket first.
+Vercel deploys from a Git repo, so the code has to be in GitHub first.
 
 1. Push this folder to a repo. `.env` is gitignored - never commit it.
-2. Render dashboard -> New -> Web Service -> pick the repo.
-3. Language: Node. Build command: leave empty. Start command: `node server.js`.
-4. Instance type: Free.
-5. Environment -> add `GEMINI_API_KEY` (and any other provider keys) plus `GEMINI_MODEL`.
-6. Deploy. Free instances spin down after 15 minutes idle and take about a minute to wake.
+2. Vercel dashboard -> Add New -> Project -> import the repo.
+3. Framework preset: Other. Build command: leave empty. Output: leave empty.
+4. Settings -> Environment Variables -> add `APP_PASSWORD`, `DAILY_RUN_CAP`, `GEMINI_API_KEY`,
+   `GEMINI_MODEL` (and any other provider keys).
+5. Deploy. `vercel.json` routes `/` to the app function and raises the run timeout to 120s.
 
-`render.yaml` in this folder can do steps 3-5 automatically if you deploy it as a Blueprint.
+The app is serverless here: `api/login.js`, `api/app.js` and `api/run.js` are functions, and the
+shared logic lives in `lib/`. A task runs synchronously inside one request (the page posts and
+waits), so a long task can hit the 120s function limit. Nothing is kept in memory between
+requests, which is why the daily count rides in a signed cookie.
 
 ## Before you make it public
 
-There is no login and no rate limit. Anyone with the URL can submit tasks and spend your free
-quota. Put a password gate and a per-day run cap in front of it first.
+Put the password gate and the daily cap on before sharing the URL - otherwise anyone with the
+link can spend the free quota.
 
 ## API
 
 - `GET /api/status` - demo mode? which providers are configured, which are exhausted today
-- `POST /api/run` `{"task":"..."}` -> `{id}`
-- `GET /api/job/<id>` -> status, stage, events, parts, reviews, result
+- `POST /api/login` `{"password":"..."}` (or a form post) -> 303 + signed cookie
+- `POST /api/run` `{"task":"..."}` -> `{coordinator, team, events, parts, reviews, result}`
+- `GET /` - the app page (redirects to `/api/login` without a cookie)
 
-Jobs live in memory only; they are gone when the process restarts.
+`/api/run` needs the gate cookie, answers 429 once the day's cap is spent, and returns the whole
+run in one response.
 
 ## Gate and daily cap
 

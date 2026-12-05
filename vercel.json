@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/", "destination": "/api/app" }
+  ],
+  "functions": {
+    "api/run.js": { "maxDuration": 120 }
+  }
+}
