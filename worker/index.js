@@ -699,6 +699,22 @@ export default {
         } catch (e) { return json({ error: e.message }, 400); }
       }
 
+      // ملاحظة من باني التطبيق جوّه المشروع (مش من صاحب المشروع) — بتفتح جولة شغل زي رسالته
+      if (p === '/api/project/note') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const f = await request.formData().catch(() => new URLSearchParams());
+        const id = String(f.get('id') || '');
+        const text = String(f.get('text') || '').trim();
+        if (!id || !text) return json({ error: 'id and text required' }, 400);
+        try {
+          await A.project.post(id, { who: 'باني التطبيق', num: '99', me: false, text, kind: 'talk' });
+          try { await env.RUNQ.send({ follow: { projectId: id, text } }); }
+          catch (e) { ctx.waitUntil((async () => { try { await A.work.respond(env, id, text); } catch (e2) {} })()); }
+          return json({ ok: true });
+        } catch (e) { return json({ error: e.message }, 400); }
+      }
+
       // حالة كل عضو الحقيقية دلوقتي: هو بيعمل إيه في اللحظة دي
       if (p === '/api/team/live') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
