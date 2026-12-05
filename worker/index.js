@@ -42,6 +42,7 @@ async function app(env) {
       build: await import('../lib/build.js'),
       importsite: await import('../lib/importsite.js'),
       groups: await import('../lib/groups.js'),
+      planPage: await import('../lib/plan-page.js'),
       groupPage: await import('../lib/group-page.js'),
       chatgptPage: await import('../lib/chatgpt-task-page.js'),
       projectDetail: await import('../lib/project-detail-page.js'),
@@ -108,6 +109,12 @@ export default {
           return new Response(u8, { headers: { 'content-type': f.type || 'image/png', 'cache-control': 'public, max-age=3600' } });
         }
         return new Response(f.body, { headers: { 'content-type': f.type || 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+      }
+
+      // خطة تطوير المنتج
+      if (p === '/plan') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        return html(A.planPage.planPage());
       }
 
       // جروب نقاش: كلام بس، جنب المشاريع
