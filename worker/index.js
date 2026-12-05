@@ -98,6 +98,11 @@ export default {
         if (!pid) return new Response('مفيش موقع بالعنوان ده.', { status: 404 });
         const f = await A.build.serve(pid, name);
         if (!f) return new Response('الصفحة دي مش منشورة.', { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } });
+        if (f.bin) {
+          const u8 = A.build.bytes(f);
+          if (!u8) return new Response('الملف ده مش سليم.', { status: 500 });
+          return new Response(u8, { headers: { 'content-type': f.type || 'image/png', 'cache-control': 'public, max-age=3600' } });
+        }
         return new Response(f.body, { headers: { 'content-type': f.type || 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
       }
 
@@ -304,6 +309,12 @@ export default {
       if (p === '/p') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const pid = url.searchParams.get('id') || '';
+        return back(url, '/pd?id=' + encodeURIComponent(pid));
+      }
+
+      if (p === '/p-legacy') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const pid = url.searchParams.get('id') || '';
         const proj = await A.project.get(pid);
         if (!proj) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
         const st = await A.project.statusOf(proj);
@@ -347,26 +358,53 @@ export default {
         return html(A.peoplePage.projectPage({ p: proj, st, cg: A.cg.CHATGPT, team, suplog, arts, progress, site }));
       }
 
-      // كود كتبه ChatGPT (حساب مجاني): صفحة تفاصيل المشروع، على مسار لوحده عشان ما تكسرش /p
+      // صفحة المشروع: كود ChatGPT + كروت التقدم والمشرف واللينك الشغال
       if (p === '/pd') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const pid2 = url.searchParams.get('id') || '';
         const proj2 = await A.project.get(pid2);
         if (!proj2) return new Response('مفيش مشروع بالرقم ده.', { status: 404 });
         const st2 = await A.project.statusOf(proj2);
-        let stage = '', job2 = '', result = '', files = [];
+        let stage = '', job2 = '', result = '', files = [], site = null, progress = null, team = [], suplog = [];
         try {
-          const jobs2 = (await A.store.dbList('jobproj:')).map(r => r.data || {}).filter(j => j.projectId === pid2).map(j => j.job);
-          job2 = jobs2[0] || '';
+          const jobs2 = (await A.store.dbList('jobproj:')).map(r => r.data || {}).filter(j => j.projectId === pid2).sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
+          job2 = jobs2[0] ? String(jobs2[0].job) : '';
           const run2 = job2 ? await A.store.dbGet('run:' + job2) : null;
           if (run2) { stage = String(run2.stage || ''); result = String(run2.result || ''); }
-          const arts2 = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid2);
+          if (proj2.status === 'done') stage = 'done';
+          const arts2 = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid2).sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
           files = arts2.map(a => ({ name: a.file || ('piece-' + a.id + '.md'), url: (a.deploy && a.deploy.url) || ('/api/piece?id=' + a.id) }));
+          site = A.build.summary(await A.build.get(pid2));
+          const planItems = (run2 && Array.isArray(run2.pieces)) ? run2.pieces : [];
+          const stg = String((run2 && run2.stage) || '');
+          const stageText = !run2 ? 'لسه مفيش تنفيذ متسجل'
+            : run2.status === 'done' ? 'خلص كل البنود'
+            : stg.startsWith('talk') ? 'الاجتماع شغال، وبعدها التنفيذ'
+            : stg.startsWith('piece') ? 'بينفذ البنود: بند ' + stg.replace('piece:', '') + ' من ' + planItems.length
+            : 'شغال';
+          progress = {
+            stageText, total: planItems.length, done: 0,
+            pieces: planItems.map(it => {
+              const nm = A.identity.person(it.by).name;
+              const art2 = arts2.find(a => a.by === nm && String(a.title || '') === String(it.title || '')) || null;
+              return { n: it.n, title: it.title, by: nm, art: art2 };
+            }),
+          };
+          progress.done = progress.pieces.filter(x => x.art).length;
+          const live2 = await A.supervisor.state();
+          const jobIds = jobs2.map(j => j.job);
+          team = ['instinct', 'mohamed', 'zylaro'].map(mid => {
+            const s2 = live2[mid] || {};
+            const items = (s2.items || []).filter(i => jobIds.includes(i.job));
+            const cur = items.find(i => i.status !== 'done') || null;
+            const nm = A.identity.person(mid);
+            return { name: nm.name, num: nm.num, cur: cur ? { text: String(cur.task || '').slice(0, 90) + ' · ' + Math.max(1, Math.round(Number(cur.age || 0) / 60000)) + ' دقيقة' } : null };
+          });
+          suplog = (await A.supervisor.readLog()).filter(e => e.job && jobIds.includes(e.job)).slice(0, 4);
         } catch (e) {}
-        return html(A.projectDetail.projectPage({ p: proj2, st: st2, stage, job: job2, result, files }));
+        return html(A.projectDetail.projectPage({ p: proj2, st: st2, stage, job: job2, result, files, site, progress, team, suplog }));
       }
 
-      // تشغيل خطة تطوير الموقع: تقسيم حقيقي، وبند بند بمكالمة موديل وملف
       // مشروع كامل: مشروع + تقسيم + اجتماع + بند بند. البناء هو الشكل الافتراضي.
       if (p === '/api/dev') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
