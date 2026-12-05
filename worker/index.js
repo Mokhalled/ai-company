@@ -40,6 +40,7 @@ async function app(env) {
       opinionsPage: await import('../lib/opinions-page.js'),
       work: await import('../lib/work.js'),
       build: await import('../lib/build.js'),
+      importsite: await import('../lib/importsite.js'),
       chatgptPage: await import('../lib/chatgpt-task-page.js'),
       projectDetail: await import('../lib/project-detail-page.js'),
       chatgptTask2: await import('../lib/chatgpt-task-page-v2.js'),
@@ -337,7 +338,7 @@ export default {
           const planItems = (run && Array.isArray(run.pieces)) ? run.pieces : [];
           const stage = String((run && run.stage) || '');
           const stageText = !run ? 'لسه مفيش تنفيذ متسجل'
-            : run.status === 'done' ? 'خلص كل البنود'
+            : run.status === 'done' ? 'الجولة الأخيرة خلصت كل بنودها — المشروع لسه مفتوح'
             : stage.startsWith('talk') ? 'الاجتماع شغال، وبعدها التنفيذ'
             : stage.startsWith('piece') ? 'بينفذ البنود: ' + stage.replace('piece:', 'بند ') + ' من ' + planItems.length
             : 'شغال';
@@ -371,7 +372,6 @@ export default {
           job2 = jobs2[0] ? String(jobs2[0].job) : '';
           const run2 = job2 ? await A.store.dbGet('run:' + job2) : null;
           if (run2) { stage = String(run2.stage || ''); result = String(run2.result || ''); }
-          if (proj2.status === 'done') stage = 'done';
           const arts2 = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId === pid2).sort((a, b) => Number(a.at || 0) - Number(b.at || 0));
           files = arts2.map(a => ({ name: a.file || ('piece-' + a.id + '.md'), url: (a.deploy && a.deploy.url) || ('/api/piece?id=' + a.id) }));
           site = A.build.summary(await A.build.get(pid2));
@@ -382,7 +382,7 @@ export default {
           }
           const stg = String((run2 && run2.stage) || '');
           const stageText = !run2 ? 'لسه مفيش تنفيذ متسجل'
-            : run2.status === 'done' ? 'خلص كل البنود'
+            : run2.status === 'done' ? 'الجولة الأخيرة خلصت كل بنودها — المشروع لسه مفتوح'
             : stg.startsWith('talk') ? 'الاجتماع شغال، وبعدها التنفيذ'
             : stg.startsWith('piece') ? 'بينفذ البنود: بند ' + stg.replace('piece:', '') + ' من ' + planItems.length
             : 'شغال';
@@ -402,11 +402,26 @@ export default {
             const items = (s2.items || []).filter(i => jobIds.includes(i.job));
             const cur = items.find(i => i.status !== 'done') || null;
             const nm = A.identity.person(mid);
-            return { name: nm.name, num: nm.num, cur: cur ? { text: String(cur.task || '').slice(0, 90) + ' · ' + Math.max(1, Math.round(Number(cur.age || 0) / 60000)) + ' دقيقة' } : null };
+            return { id: mid, name: nm.name, num: nm.num, cur: cur ? { text: String(cur.task || '').slice(0, 90) + ' · ' + Math.max(1, Math.round(Number(cur.age || 0) / 60000)) + ' دقيقة' } : null };
           });
           suplog = (await A.supervisor.readLog()).filter(e => e.job && jobIds.includes(e.job)).slice(0, 4);
         } catch (e) {}
         return html(A.projectDetail.projectPage({ p: proj2, st: st2, stage, job: job2, result, files, site, progress, team, suplog }));
+      }
+
+      // لينك موقع: بنسحبه من اللينك نفسه، وبننشره، وبعدها الأعضاء بيطوّروا عليه
+      if (p === '/api/import') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const body = await request.json().catch(() => ({}));
+        const link = String(body.url || '').trim();
+        if (!link) return json({ error: 'ابعت لينك الموقع.' }, 400);
+        let host = '';
+        try { host = new URL(link).host; } catch (e) { return json({ error: 'اللينك مش سليم.' }, 400); }
+        const proj = await A.project.create({ task: 'تطوير موقع: ' + host, owner: 'instinct', claims: [], kind: 'build', brief: 'الموقع الأصلي: ' + link });
+        const got = await A.importsite.pull(proj.id, link);
+        await A.project.post(proj.id, { who: 'إنستنكت', num: '00', text: got.ok ? `سحبت الموقع من ${link} ونشرته على ${got.url} — ${got.files} ملف.` : `حاولت أسحب ${link} ومقدرتش: ${got.why}`, kind: 'import' });
+        return json({ ok: got.ok, why: got.why || '', project: '/pd?id=' + proj.id, site: got.url || '', files: got.files || 0, title: got.title || '' });
       }
 
       // مشروع كامل: مشروع + تقسيم + اجتماع + بند بند. البناء هو الشكل الافتراضي.
