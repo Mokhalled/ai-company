@@ -1,5 +1,6 @@
 /* Service worker: قشرة التطبيق + كل تسجيل وPDF و تقرير أول ما يفتح */
-const SHELL = 'mz-shell-v4';
+const SHELL = 'mz-shell-v5';
+const APP_FILES = ['/app.js', '/subjects.js', '/app.css', '/offline.js'];
 const MEDIA = 'mz-media-v1';
 const SHELL_URLS = [
   '/',
@@ -111,6 +112,17 @@ self.addEventListener('fetch', function (e) {
         return res;
       } catch (err) {
         return hit || new Response('مفيش نت', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      }
+    }
+    // ملفات التطبيق الأساسية: من الشبكة الأول عشان أي تحديث يبان على طول، والكاش احتياطي
+    if (APP_FILES.indexOf(url.pathname) >= 0) {
+      try {
+        const fresh = await fetch(req);
+        if (fresh && fresh.ok) { try { await c.put(req, fresh.clone()); } catch (err) {} }
+        return fresh;
+      } catch (err) {
+        if (hit) return hit;
+        throw err;
       }
     }
     if (hit) {
