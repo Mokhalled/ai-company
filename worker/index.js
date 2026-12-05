@@ -41,6 +41,8 @@ async function app(env) {
       work: await import('../lib/work.js'),
       build: await import('../lib/build.js'),
       importsite: await import('../lib/importsite.js'),
+      groups: await import('../lib/groups.js'),
+      groupPage: await import('../lib/group-page.js'),
       chatgptPage: await import('../lib/chatgpt-task-page.js'),
       projectDetail: await import('../lib/project-detail-page.js'),
       chatgptTask2: await import('../lib/chatgpt-task-page-v2.js'),
@@ -107,12 +109,60 @@ export default {
         return new Response(f.body, { headers: { 'content-type': f.type || 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
       }
 
+      // جروب نقاش: كلام بس، جنب المشاريع
+      if (p === '/g') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const gid = url.searchParams.get('id') || '';
+        const grp = await A.groups.get(gid);
+        if (!grp) return html(A.page.loginPage(), 404);
+        return html(A.groupPage.groupPage({ g: grp }));
+      }
+
+      if (p === '/api/group/live') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        const grp = await A.groups.get(url.searchParams.get('id') || '');
+        if (!grp) return json({ error: 'not found' }, 404);
+        const all = grp.msgs || [];
+        const n = Number(url.searchParams.get('n') || 0) || 0;
+        const last = all[all.length - 1];
+        const busy = !!(last && last.me && Date.now() - Number(last.at || 0) < 180000);
+        return json({
+          total: all.length,
+          busy,
+          msgs: all.slice(n).map(m => ({
+            who: m.who || '', num: m.num || '', text: String(m.text || ''), me: !!m.me,
+            time: Number(m.at || 0) ? new Date(Number(m.at)).toLocaleTimeString('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit' }) : '',
+          })),
+        });
+      }
+
+      if (p === '/api/group') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const form = await request.formData();
+        const act = String(form.get('do') || '');
+        if (act === 'create') {
+          const nm = String(form.get('name') || '').trim();
+          if (!nm) return back(url, '/');
+          const grp = await A.groups.create(nm);
+          return back(url, '/g?id=' + encodeURIComponent(grp.id));
+        }
+        const gid2 = String(form.get('id') || '');
+        const text2 = String(form.get('text') || '').trim().slice(0, 800);
+        const grp2 = await A.groups.get(gid2);
+        if (!grp2 || !text2) return back(url, '/g?id=' + encodeURIComponent(gid2));
+        await A.groups.post(gid2, { who: 'محمد', num: '01', me: true, text: text2, kind: 'msg' });
+        ctx.waitUntil(A.groups.answer(gid2, text2).catch(() => {}));
+        return back(url, '/g?id=' + encodeURIComponent(gid2));
+      }
+
       if (p === '/' || p === '/projects') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const projects = await A.project.list();
         const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId);
         const sites = (await A.store.dbList('site:')).map(r => A.build.summary(r.data));
-        return html(A.page.projectsHome({ projects, arts, sites }));
+        const groups = await A.groups.list();
+        return html(A.page.projectsHome({ projects, arts, sites, groups }));
       }
 
       // ---- صفحات الرفع الشخصية: لكل عضو بوابته ومهامه هو بس، ومن غير أي حاجة تانية.
