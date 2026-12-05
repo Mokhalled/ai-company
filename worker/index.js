@@ -715,6 +715,22 @@ export default {
         } catch (e) { return json({ error: e.message }, 400); }
       }
 
+      // كتابة ملف جوّه موقع المشروع (من باني التطبيق) — للمواد المرجعية زي صفحة الريكوردات
+      if (p === '/api/project/file') {
+        if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
+        if (request.method !== 'POST') return json({ error: 'POST only' }, 405);
+        const f = await request.formData().catch(() => new URLSearchParams());
+        const id = String(f.get('id') || '');
+        const name = String(f.get('name') || '').replace(/[^a-zA-Z0-9._-]/g, '');
+        const body = String(f.get('body') || '');
+        if (!id || !name || !body) return json({ error: 'id, name and body required' }, 400);
+        try {
+          const out = await A.build.put(id, { name, body, by: 'باني التطبيق' });
+          await A.project.post(id, { who: 'باني التطبيق', num: '99', me: false, kind: 'talk', text: `حطيت ملف مرجعي في الموقع: ${out.name} — ${out.url}` });
+          return json({ ok: true, url: out.url });
+        } catch (e) { return json({ error: e.message }, 400); }
+      }
+
       // حالة كل عضو الحقيقية دلوقتي: هو بيعمل إيه في اللحظة دي
       if (p === '/api/team/live') {
         if (!auth.isAuthed(request)) return json({ error: 'locked' }, 401);
