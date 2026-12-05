@@ -47,6 +47,16 @@ To list what a Gemini key can actually use:
 curl -s "https://generativelanguage.googleapis.com/v1beta/models?key=$GEMINI_API_KEY" | jq -r '.models[].name'
 ```
 
+## Deploy on Netlify (free, no card, no phone)
+
+`netlify.toml` plus `netlify/functions/*.mjs` run the same `lib/` code as Netlify Functions.
+
+1. Push this folder to a repo.
+2. Netlify -> Add new site -> Import an existing project -> GitHub -> pick the repo.
+3. Build command: empty. Publish directory: `.`. Functions directory is set in `netlify.toml`.
+4. Site configuration -> Environment variables -> `APP_PASSWORD`, `DAILY_RUN_CAP`, `GEMINI_API_KEY`,
+   `GEMINI_MODEL` (and any other provider keys), then redeploy.
+
 ## Deploy on Vercel (free, no card)
 
 Vercel deploys from a Git repo, so the code has to be in GitHub first.
