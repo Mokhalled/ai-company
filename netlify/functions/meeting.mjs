@@ -1,7 +1,7 @@
 // POST /api/meeting
 import { isAuthed } from '../../lib/auth.js';
 import { discuss } from '../../lib/company.js';
-import { readManager, meetingCookie, trimMeeting, meetingsToday, countCookie, MEETING_CAP } from '../../lib/rooms.js';
+import { loadManager, saveMeeting, meetingCookie, trimMeeting, meetingsToday, countCookie, MEETING_CAP } from '../../lib/rooms.js';
 
 export const config = { path: '/api/meeting' };
 
@@ -19,9 +19,11 @@ export default async (request) => {
   if (!topic) return json(400, { error: 'topic required' });
   if (meetingsToday(request) >= MEETING_CAP) return json(429, { error: `Daily meeting limit reached (${MEETING_CAP} a day). Try again tomorrow.` });
   try {
-    const mgr = readManager(request);
+    const mgr = await loadManager(request);
     const out = await discuss(topic.slice(0, 300), { manager: mgr.notes, teamNotes: mgr.teams });
-    return json(200, out, [meetingCookie(trimMeeting(out)), countCookie(request)]);
+    const saved = trimMeeting(out);
+    await saveMeeting(saved);
+    return json(200, out, [meetingCookie(saved), countCookie(request)]);
   } catch (e) {
     return json(500, { error: e.message }, [countCookie(request)]);
   }

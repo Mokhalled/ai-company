@@ -2,7 +2,7 @@
 import { isAuthed, runsToday, bumpRunsCookie, CAP } from '../lib/auth.js';
 import { runTask, DEMO } from '../lib/company.js';
 import { appendLog, entriesForRun } from '../lib/log.js';
-import { recordRun } from '../lib/rooms.js';
+import { applyRun, loadRooms, saveRooms, roomsCookie } from '../lib/rooms.js';
 
 export const config = { maxDuration: 120 };
 
@@ -26,7 +26,9 @@ export default async function handler(req, res) {
 
   try {
     const out = await runTask(task.slice(0, 2000));
-    return json(res, 200, out, [bumpRunsCookie(req), appendLog(req, entriesForRun(out, task)), recordRun(req, out, task)]);
+    const next = applyRun(await loadRooms(req), out, task);
+    await saveRooms(next);
+    return json(res, 200, out, [bumpRunsCookie(req), appendLog(req, entriesForRun(out, task)), roomsCookie(next)]);
   } catch (e) {
     return json(res, 500, { error: e.message }, bumpRunsCookie(req));
   }
