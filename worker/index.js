@@ -25,6 +25,7 @@ async function app(env) {
       jobPage: await import('../lib/job-page.js'),
       instinct: await import('../lib/instinct.js'),
       uploadPage: await import('../lib/upload-page.js'),
+      mohAuth: await import('../lib/moh-auth.js'),
     }))();
   }
   globalThis.__ENV = env || {};
@@ -78,10 +79,32 @@ export default {
       }
 
       // ---- صفحة رفع الشغل لمحمد: بوابة خاصة، مهامه هو بس، ومن غير أي حاجة تانية.
-      if (p === '/m' || p === '/m/login' || p === '/m/submit' || p === '/m/logout') {
+      if (p === '/m' || p === '/m/login' || p === '/m/submit' || p === '/m/logout' || p === '/m/setup') {
         const MPW = String(env.MOHAMED_PASSWORD || '');
-        const token = MPW ? await hmacHex(MPW, 'mohamed-upload-v1') : '';
-        const authed = () => !!MPW && cookieOf(request, 'mk_m') === token;
+        const mAuth = await A.mohAuth.authRow();
+        const token = mAuth ? await A.mohAuth.cookieFor(mAuth) : (MPW ? await hmacHex(MPW, 'mohamed-upload-v1') : '');
+        const authed = () => !!token && cookieOf(request, 'mk_m') === token;
+
+        // اختيار كلمة السر بنفسه: رابط مرة واحدة، وبعدها الباسورد اللي اختاره هو اللي بيفتح.
+        if (p === '/m/setup') {
+          if (request.method !== 'POST') {
+            const t = url.searchParams.get('t') || '';
+            const st = await A.mohAuth.readSetup(t);
+            return html(A.uploadPage.setupPage({ token: t, msg: st.ok ? '' : st.why }), st.ok ? 200 : 410);
+          }
+          const f = await request.formData().catch(() => null);
+          if (!f) return html(A.uploadPage.setupPage({ msg: 'مش قادر أقرأ اللي اتبعت.' }), 400);
+          const t = String(f.get('t') || '');
+          const p1 = String(f.get('password') || '');
+          const p2 = String(f.get('password2') || '');
+          const st = await A.mohAuth.readSetup(t);
+          if (!st.ok) return html(A.uploadPage.setupPage({ token: t, msg: st.why }), 410);
+          if (p1.length < 8) return html(A.uploadPage.setupPage({ token: t, msg: 'كلمة السر لازم ٨ حروف على الأقل.' }), 400);
+          if (p1 !== p2) return html(A.uploadPage.setupPage({ token: t, msg: 'الكلمتين مش زي بعض.' }), 400);
+          const row = await A.mohAuth.setPassword(p1);
+          await A.mohAuth.burnSetup(st.row);
+          return back(url, '/m', ['mk_m=' + encodeURIComponent(await A.mohAuth.cookieFor(row)) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000']);
+        }
         const setCookie = 'mk_m=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
 
         if (p === '/m/logout') {
@@ -92,7 +115,8 @@ export default {
           if (request.method !== 'POST') return back(url, '/m');
           const f = await request.formData().catch(() => new URLSearchParams());
           const pw = String(f.get('password') || '');
-          if (MPW && pw === MPW) return back(url, '/m', [setCookie]);
+          const good = mAuth ? await A.mohAuth.checkPassword(pw, mAuth) : (!!MPW && pw === MPW);
+          if (good) return back(url, '/m', [setCookie]);
           return html(A.uploadPage.loginPage('كلمة المرور غلط.'), 401);
         }
 
