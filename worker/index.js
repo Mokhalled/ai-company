@@ -87,14 +87,11 @@ export default {
     const { auth } = A;
 
     try {
-      if (p === '/') {
+      if (p === '/' || p === '/projects') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
-        const [rooms, manager, memory] = [await A.rooms.loadRooms(request), await A.rooms.loadManager(request), await A.memory.loadMemory()];
-        const av = await A.avail.all();
-        const pulses = (await A.pulse.beats()).map(p => ({ ...p, avail: av[p.id] }));
-        const jobs = await A.steps.listRuns();
-        const sup = await A.supervisor.state();
-        return html(A.page.appPage({ rooms, manager, memory, pulses, jobs, sup }));
+        const projects = await A.project.list();
+        const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId);
+        return html(A.page.projectsHome({ projects, arts }));
       }
 
       // ---- صفحات الرفع الشخصية: لكل عضو بوابته ومهامه هو بس، ومن غير أي حاجة تانية.
