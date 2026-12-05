@@ -1,12 +1,8 @@
-// POST /api/run
+// POST /api/run -> يبدأ المهمة في الخلفية ويرجع فورًا، والصفحة تتابع المراحل
 import { isAuthed, runsToday, bumpRunsCookie, CAP } from '../../lib/auth.js';
-import { runTask } from '../../lib/company.js';
-import { appendLog, entriesForRun } from '../../lib/log.js';
-import { applyRun, loadRooms, saveRooms, roomsCookie, loadManager, loadPrivate } from '../../lib/rooms.js';
-import { loadMemory, rememberRun, saveMemory } from '../../lib/memory.js';
-import { dbPut } from '../../lib/store.js';
+import { signJob, newJobId } from '../../lib/job.js';
 
-export const config = { path: '/api/run', maxDuration: 60 };
+export const config = { path: '/api/run' };
 
 const json = (status, obj, cookies = []) => {
   const headers = new Headers({ 'content-type': 'application/json; charset=utf-8' });
@@ -21,20 +17,14 @@ export default async (request) => {
   try { task = String((await request.json()).task || '').trim(); } catch {}
   if (!task) return json(400, { error: 'task required' });
   if (runsToday(request) >= CAP) return json(429, { error: `Daily limit reached (${CAP} runs a day). Try again tomorrow.` });
+
+  const jobId = newJobId();
+  const token = signJob({ t: task.slice(0, 2000), j: jobId, e: Date.now() + 15 * 60 * 1000 });
   try {
-    const mem = await loadMemory();
-    const out = await runTask(task.slice(0, 2000), {
-      memory: mem,
-      onStage: (stage) => { dbPut('progress', { stage, at: Date.now() }).catch(() => {}); },
-    });
-    const next = applyRun(await loadRooms(request), out, task);
-    await saveRooms(next);
-    const manager = await loadManager(request);
-    const privateMsgs = await loadPrivate(request);
-    await saveMemory(rememberRun(mem, out, task, { managerNotes: manager.notes, privateMsgs }));
-    await dbPut('progress', { stage: 'done', at: Date.now() });
-    return json(200, out, [bumpRunsCookie(request), appendLog(request, entriesForRun(out, task)), roomsCookie(next)]);
+    const bg = new URL('/.netlify/functions/runjob-background', request.url);
+    await fetch(bg, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
   } catch (e) {
-    return json(500, { error: e.message }, [bumpRunsCookie(request)]);
+    return json(500, { error: 'تعذر بدء المهمة. جرّب مرة أخرى.' }, [bumpRunsCookie(request)]);
   }
+  return json(200, { jobId, started: true }, [bumpRunsCookie(request)]);
 };
