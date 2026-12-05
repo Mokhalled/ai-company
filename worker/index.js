@@ -371,6 +371,14 @@ export default {
         } catch (e) { return json({ error: e.message }, 400); }
       }
 
+      if (p === '/desk') {
+        if (!auth.isAuthed(request)) return back(url, '/api/login');
+        const live = await A.supervisor.state();
+        const projects = await A.project.list();
+        const arts = (await A.store.dbList('art:')).map(r => r.data || {}).filter(a => a.projectId);
+        return html(A.page.deskPage({ live, projects, arts }));
+      }
+
       if (p === '/projects') {
         if (!auth.isAuthed(request)) return back(url, '/api/login');
         const list = await A.project.list();
