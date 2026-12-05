@@ -2,6 +2,7 @@
 import { isAuthed } from '../../lib/auth.js';
 import { loadRooms, loadMeeting, loadManager, loadPrivate } from '../../lib/rooms.js';
 import { roomsPage } from '../../lib/rooms-page.js';
+import { loadMemory } from '../../lib/memory.js';
 
 export const config = { path: '/rooms' };
 
@@ -13,6 +14,7 @@ export default async (request) => {
     meeting: await loadMeeting(request),
     manager: await loadManager(request),
     privateMsgs: await loadPrivate(request),
+    memory: await loadMemory(),
     view: u.searchParams.get('view') || 'meeting',
     teamId: u.searchParams.get('team') || '',
   });
